@@ -3397,7 +3397,8 @@ class NipptPreProcessingViewSet(NipptPhotosMixin, NipptBatchDeleteMixin, viewset
         - 只能选该男性「还没收到」的类型（同类型再来一份请走重采/补样）
         - 案例已完成 / 已出报告 → 禁止（避免报告与状态不一致）
         - 新建 Sample + CaseSample，PT 号沿用该男性现有编号（同一人不同类型不换号）
-        - 状态：Sample.status=PRE_PROCESSED、workflow_stage=PRE_PROCESSING、received_at=现在
+        - 状态：workflow_stage=PRE_PROCESSING、received_at=现在（Sample.status 保持 RECEIVED，
+          由前处理批次完成时统一置 PRE_PROCESSED，否则删批次会留下不可再处理的幽灵样本）
         - 立即并入当前前处理行的 case_sample_ids（剩余样本类型随之多一项）
         """
         from django.db import transaction as _tx
@@ -3426,6 +3427,30 @@ class NipptPreProcessingViewSet(NipptPhotosMixin, NipptBatchDeleteMixin, viewset
         received = [t for t in (sp.received_sample_types or []) if t]
         if new_type in received:
             raise ValidationError("该样本已收到该类型，同一类型再来一份请走重采/补样")
+
+        # ── 2026-11-30（PT73019H 事故）：查重不能只看本行 ──
+        # 批次被删/重建后，行里可能少了某个类型，但这个人在案例里已经有该类型的记录；
+        # 再建一条会撞号成 _R1（把"重复录入"误判成"重采"）。所以按人查全部存活样本。
+        _STAGE_CN = {
+            "REGISTERED": "已登记", "RECEIVED": "已签收", "PRE_PROCESSING": "前处理",
+            "EXTRACTION": "核酸提取", "LIBRARY_PREP": "文库构建", "POOLING": "Pooling",
+            "HYBSEQ": "杂交测序", "BIOINFO": "生信分析", "BIOINFO_FAILED": "生信失败",
+            "REPORT_DRAFT": "报告", "COMPLETED": "已完成",
+        }
+        _in_row = set(str(x) for x in (sp.case_sample_ids or []))
+        _sib = (CaseSample.objects
+                .filter(case=sp.case, role="ALLEGED_FATHER", is_active=True)
+                .exclude(id__in=[x for x in _in_row if x])
+                .select_related("sample"))
+        _same = [c for c in _sib if (c.effective_sample_type or "").upper() == new_type]
+        if _same:
+            _c = _same[0]
+            raise ValidationError(
+                "该男性已有「%s」记录：%s（当前阶段：%s），不能重复新增。"
+                "同一类型换一份样本请走重采；同一类型多份实物请走补样登记。"
+                % (new_type, _c.test_sample_id or _c.sample.sample_id,
+                   _STAGE_CN.get(_c.workflow_stage, _c.workflow_stage))
+            )
 
         case = sp.case
         if case.status == "COMPLETED":
@@ -3464,7 +3489,7 @@ class NipptPreProcessingViewSet(NipptPhotosMixin, NipptBatchDeleteMixin, viewset
                 collection_date=now.date(),
                 receipt_date=now.date(),
                 receipt_time=now.time(),
-                status="PRE_PROCESSED",
+                status="RECEIVED",          # 已收到（不是 PRE_PROCESSED：那是前处理批次完成时才置）
                 site=case.site,
                 created_by=user,
             )

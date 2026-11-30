@@ -862,6 +862,7 @@ class NipptPreProcessingSampleSerializer(serializers.ModelSerializer):
     received_sample_types = serializers.ListField(read_only=True)
     remaining_sample_types = serializers.ListField(read_only=True)
     test_sample_id = serializers.SerializerMethodField()
+    owned_sample_types = serializers.SerializerMethodField()   # 2026-11-30 该人已有类型（下拉置灰用）
 
     receipt_location = serializers.SerializerMethodField()
 
@@ -875,10 +876,40 @@ class NipptPreProcessingSampleSerializer(serializers.ModelSerializer):
             "remaining_override",
             "qc_status", "qc_note", "operator", "processed_at",
             "received_sample_types", "remaining_sample_types",
-            "test_sample_id", "created_at",
+            "test_sample_id", "created_at", "owned_sample_types",
                     "receipt_location",
         ]
         read_only_fields = ["id", "created_at", "received_sample_types", "remaining_sample_types"]
+
+    def get_owned_sample_types(self, obj):
+        """该男性在案例里已有的样本类型（含阶段）。
+
+        2026-11-30：前处理「+ 新增样本类型」的下拉用它把已有类型置灰，
+        避免用户选了一个已经存在的类型才被后端拦住（PT73019H 事故）。
+        """
+        from .models import CaseSample as _CS
+        _LABEL = {
+            "REGISTERED": "已登记", "RECEIVED": "已签收", "PRE_PROCESSING": "前处理",
+            "EXTRACTION": "核酸提取", "LIBRARY_PREP": "文库构建", "POOLING": "Pooling",
+            "HYBSEQ": "杂交测序", "BIOINFO": "生信分析", "BIOINFO_FAILED": "生信失败",
+            "REPORT_DRAFT": "报告", "COMPLETED": "已完成",
+        }
+        in_row = set(str(x) for x in (obj.case_sample_ids or []))
+        out = []
+        for cs in (_CS.objects
+                   .filter(case_id=obj.case_id, role=obj.role, is_active=True)
+                   .select_related("sample")):
+            t = (cs.effective_sample_type or "").upper()
+            if not t:
+                continue
+            out.append({
+                "value": t,
+                "test_id": cs.test_sample_id or "",
+                "stage": cs.workflow_stage,
+                "stage_label": _LABEL.get(cs.workflow_stage, cs.workflow_stage),
+                "in_batch": str(cs.id) in in_row,
+            })
+        return out
 
     def get_index(self, obj):
         if obj.source_pooling_sample_id:

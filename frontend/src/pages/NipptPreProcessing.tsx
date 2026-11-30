@@ -113,6 +113,8 @@ interface PreSample {
   test_sample_id: string | null;
   received_sample_types: string[];
   remaining_sample_types: string[];
+  /** 2026-11-30：这个人在案例里已有的样本类型（含阶段），下拉用来置灰 */
+  owned_sample_types?: { value: string; test_id: string; stage: string; stage_label: string; in_batch: boolean }[];
   /** 服务端已有的手动覆盖值（有值=之前人工改过） */
   remaining_override?: string[] | null;
   /** 本次是否人工改过「剩余样本类型」：改过才提交 override，否则交回服务端算默认 */
@@ -398,10 +400,24 @@ const ppDevValue = (pd: any, key: "dev_low" | "dev_high", side: "f" | "m", loc?:
     setAddTypeNote("");
   };
 
-  /** 可选类型 = 全量 − 该行「收到样本类型」 */
+  /** 可选类型 = 全量 − 该行「收到样本类型」；这个人别处已有的类型置灰并标出在哪条记录 */
   const addTypeOptions = () => {
     const rec = new Set((addTypeRow?.received_sample_types || []).filter(Boolean));
-    return SAMPLE_TYPE_OPTIONS.filter(o => !rec.has(o.value));
+    const owned = new Map<string, any>();
+    for (const o of (addTypeRow?.owned_sample_types || [])) {
+      if (!o?.in_batch && o?.value) owned.set(String(o.value).toUpperCase(), o);
+    }
+    return SAMPLE_TYPE_OPTIONS
+      .filter(o => !rec.has(o.value))
+      .map(o => {
+        const hit = owned.get(o.value);
+        if (!hit) return { value: o.value, label: o.label };
+        return {
+          value: o.value,
+          disabled: true,
+          label: `${o.label}（已有 ${hit.test_id || "记录"}·${hit.stage_label || hit.stage}）`,
+        };
+      });
   };
 
   const submitAddType = async () => {
