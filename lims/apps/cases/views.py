@@ -3386,6 +3386,124 @@ class NipptPreProcessingViewSet(NipptPhotosMixin, NipptBatchDeleteMixin, viewset
 
         return Response(NipptPreProcessingBatchDetailSerializer(batch).data)
 
+    @action(detail=True, methods=["post"], url_path="add-sample-type")
+    def add_sample_type(self, request, pk=None):
+        """前处理阶段给男性「新增一个样本类型」（2026-11-30 用户需求）。
+
+        场景：客户补寄了另一种材质的样本，签收/登记时没建记录 —— 前处理时直接补。
+        规则（用户 2026-11-30 确认）：
+        - 仅男性样本；批次已完成（只读）不允许
+        - 只能选该男性「还没收到」的类型（同类型再来一份请走重采/补样）
+        - 案例已完成 / 已出报告 → 禁止（避免报告与状态不一致）
+        - 新建 Sample + CaseSample，PT 号沿用该男性现有编号（同一人不同类型不换号）
+        - 状态：Sample.status=PRE_PROCESSED、workflow_stage=PRE_PROCESSING、received_at=现在
+        - 立即并入当前前处理行的 case_sample_ids（剩余样本类型随之多一项）
+        """
+        from django.db import transaction as _tx
+        from lims.apps.samples.models import Sample, SampleType
+        from lims.apps.audit.utils import log_audit
+        from .models import NipptBioinfoPair
+
+        batch = self.get_object()
+        if batch.status == NipptPreProcessingBatch.Status.COMPLETED:
+            raise ValidationError("批次已完成（只读），不能新增样本类型")
+
+        sample_id = (request.data.get("sample_id") or "").strip()
+        new_type = (request.data.get("sample_type") or "").strip().upper()
+        note = (request.data.get("note") or "").strip()
+        if not sample_id or not new_type:
+            raise ValidationError("缺少 sample_id 或 sample_type")
+
+        sp = batch.samples.filter(id=sample_id).first()
+        if not sp:
+            raise ValidationError("该样本不属于本批次")
+        if sp.role != "ALLEGED_FATHER":
+            raise ValidationError("只有男性样本支持新增样本类型")
+        if new_type not in CaseSample.SampleSource.values:
+            raise ValidationError(f"不支持的样本类型：{new_type}")
+
+        received = [t for t in (sp.received_sample_types or []) if t]
+        if new_type in received:
+            raise ValidationError("该样本已收到该类型，同一类型再来一份请走重采/补样")
+
+        case = sp.case
+        if case.status == "COMPLETED":
+            raise ValidationError("案例已完成，不能新增样本类型")
+        if any(NipptBioinfoPair.objects.filter(case=case).values_list("report_file", flat=True)):
+            raise ValidationError("该案例已出报告，不能新增样本类型（报告不会自动重出）")
+
+        now = timezone.now()
+        user = request.user
+        origin_cs = None
+        for cid in (sp.case_sample_ids or []):
+            origin_cs = CaseSample.objects.filter(id=cid).select_related("sample").first()
+            if origin_cs:
+                break
+
+        sample_type_obj, _ = SampleType.objects.get_or_create(
+            code="PERIPHERAL_BLOOD", defaults={"name": "Peripheral Blood"})
+
+        # sample_id：{case_number}-SUP-A-{n}（与补样同规则，取已有最大序号 +1）
+        prefix = f"{case.case_number}-SUP-A-"
+        seq = 0
+        for sid in Sample.objects.filter(sample_id__startswith=prefix).values_list("sample_id", flat=True):
+            tail = sid[len(prefix):].split("-")[0]
+            if tail.isdigit():
+                seq = max(seq, int(tail))
+
+        with _tx.atomic():
+            s_obj = Sample.objects.create(
+                sample_id=f"{prefix}{seq + 1}",
+                sample_type=sample_type_obj,
+                panel=case.panel,
+                patient_name=sp.patient_name,
+                external_id=((origin_cs.sample.external_id if origin_cs else "") or ""),
+                sample_source=case.origin_country(),
+                patient_sex="M",
+                collection_date=now.date(),
+                receipt_date=now.date(),
+                receipt_time=now.time(),
+                status="PRE_PROCESSED",
+                site=case.site,
+                created_by=user,
+            )
+            cs = CaseSample.objects.create(
+                case=case, sample=s_obj, role="ALLEGED_FATHER",
+                sample_source=new_type, actual_sample_type=new_type,
+                received_at=now, received_by=user,
+                received_by_name=(getattr(user, "get_full_name", lambda: "")() or user.username),
+                receipt_location=((origin_cs.receipt_location if origin_cs else "") or ""),
+                workflow_stage="PRE_PROCESSING",
+                collection_notes=note,
+            )
+            # PT 号：同一人不同类型沿用同一编号（同人同类型才按重采加 _R）
+            case.assign_supplement_test_id(cs)
+
+            ids = list(sp.case_sample_ids or [])
+            ids.append(str(cs.id))
+            sp.case_sample_ids = ids
+            if isinstance(sp.remaining_override, list):     # 有手工值时把新类型也列进剩余
+                ro = list(sp.remaining_override)
+                if new_type not in ro:
+                    ro.append(new_type)
+                sp.remaining_override = ro
+            sp.save(update_fields=["case_sample_ids", "remaining_override"])
+
+            WorkflowLog.objects.create(
+                case_sample=cs, stage="PRE_PROCESSING", action="ADD_SAMPLE_TYPE",
+                batch_number=batch.batch_number, operator=user,
+                note=("前处理新增样本类型 %s" % new_type) + (("：" + note) if note else ""),
+            )
+            log_audit(request, "CREATE", cs, changes={
+                "sample_type": {"old": None, "new": new_type},
+                "test_sample_id": {"old": None, "new": cs.test_sample_id},
+                "reason": {"old": None, "new": note or "前处理阶段新增样本类型"},
+            }, entity_type="case_sample",
+                entity_repr="%s/%s" % (case.case_number, cs.test_sample_id or ""))
+            case.update_status()
+
+        return Response(NipptPreProcessingBatchDetailSerializer(batch).data)
+
     @action(detail=True, methods=["post"], url_path="correct-sample-type")
     def correct_sample_type(self, request, pk=None):
         """前处理阶段更正样本类型（签收未发现、前处理才发现时使用）。

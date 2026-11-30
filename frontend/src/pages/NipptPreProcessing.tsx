@@ -386,6 +386,44 @@ const ppDevValue = (pd: any, key: "dev_low" | "dev_high", side: "f" | "m", loc?:
     }
   };
 
+  // ── 新增样本类型（2026-11-30）：给该男性补一个还没收到的类型 ──
+  const [addTypeRow, setAddTypeRow] = useState<PreSample | null>(null);
+  const [addTypeValue, setAddTypeValue] = useState<string | undefined>(undefined);
+  const [addTypeNote, setAddTypeNote] = useState("");
+  const [addTypeSaving, setAddTypeSaving] = useState(false);
+
+  const openAddType = (row: PreSample) => {
+    setAddTypeRow(row);
+    setAddTypeValue(undefined);
+    setAddTypeNote("");
+  };
+
+  /** 可选类型 = 全量 − 该行「收到样本类型」 */
+  const addTypeOptions = () => {
+    const rec = new Set((addTypeRow?.received_sample_types || []).filter(Boolean));
+    return SAMPLE_TYPE_OPTIONS.filter(o => !rec.has(o.value));
+  };
+
+  const submitAddType = async () => {
+    if (!selectedBatch || !addTypeRow) return;
+    if (!addTypeValue) { message.warning("请选择要新增的样本类型"); return; }
+    setAddTypeSaving(true);
+    try {
+      await apiClient.post(`/cases/preprocessing/${selectedBatch.id}/add-sample-type/`, {
+        sample_id: addTypeRow.id,
+        sample_type: addTypeValue,
+        note: addTypeNote.trim(),
+      });
+      message.success("已新增样本类型：案例已生成记录，并并入本批次");
+      setAddTypeRow(null);
+      await fetchDetail(selectedBatch.id);
+    } catch (e: any) {
+      message.error(e?.response?.data?.detail || e?.response?.data?.[0] || "新增失败，请稍后重试");
+    } finally {
+      setAddTypeSaving(false);
+    }
+  };
+
   const fetchDetail = async (id: string) => {
     setBatchLoading(true);
     try {
@@ -1003,6 +1041,13 @@ const ppDevValue = (pd: any, key: "dev_low" | "dev_high", side: "f" | "m", loc?:
                 icon={<UndoOutlined />} onClick={() => resetRemaining(r.id)} />
             </Tooltip>
           )}
+          {/* 2026-11-30：给这个男性补一个还没收到的样本类型（案例中同步建记录） */}
+          {r.role !== "MOTHER" && (
+            <Tooltip title="新增样本类型（该男性还没收到的类型；案例中会新增记录并进入前处理）">
+              <Button type="text" size="small" style={{ padding: "0 2px" }}
+                icon={<PlusOutlined />} onClick={() => openAddType(r)} />
+            </Tooltip>
+          )}
         </Space>
       ) },
     { title: "QC", dataIndex: "qc_status", key: "qc", width: 80,
@@ -1157,6 +1202,46 @@ const ppDevValue = (pd: any, key: "dev_low" | "dev_high", side: "f" | "m", loc?:
       </div>
 
       {/* New Batch Modal */}
+      {/* 新增样本类型（男性）：补一个还没收到的类型，案例中同步新增记录 */}
+      <Modal
+        title={addTypeRow
+          ? `新增样本类型 — ${addTypeRow.patient_name}${addTypeRow.test_sample_id ? `（${addTypeRow.test_sample_id}）` : ""}`
+          : "新增样本类型"}
+        open={!!addTypeRow}
+        onCancel={() => setAddTypeRow(null)}
+        onOk={submitAddType}
+        okText="确认新增"
+        cancelText="取消"
+        confirmLoading={addTypeSaving}
+        width={480}
+      >
+        {addTypeRow && (
+          <>
+            <div style={{ marginBottom: 10 }}>
+              <Text type="secondary">当前已收到：</Text>
+              {(addTypeRow.received_sample_types || []).length
+                ? (addTypeRow.received_sample_types || []).map(t => (
+                    <Tag key={t} color="blue" style={{ marginInlineStart: 4 }}>
+                      {SAMPLE_TYPE_OPTIONS.find(o => o.value === t)?.label || t}
+                    </Tag>
+                  ))
+                : <Text type="secondary">无</Text>}
+            </div>
+            <div style={{ marginBottom: 4 }}><Text type="danger">*</Text> 新增的样本类型</div>
+            <Select style={{ width: "100%" }} placeholder="选择要新增的类型"
+              value={addTypeValue} onChange={setAddTypeValue} options={addTypeOptions()} />
+            <div style={{ margin: "12px 0 4px" }}>备注（选填）</div>
+            <Input.TextArea rows={2} value={addTypeNote} placeholder="例如：客户补寄血痕"
+              onChange={(e: any) => setAddTypeNote(e.target.value)} />
+            <div style={{ marginTop: 12, fontSize: 12, color: "#999", lineHeight: 1.7 }}>
+              确认后会：① 在案例中新增一条样本记录（PT 号沿用
+              <Text code style={{ fontSize: 12 }}>{addTypeRow.test_sample_id || "该男性编号"}</Text>）；
+              ② 立即并入本批次，「剩余样本类型」多出这一项；③ 进度置为「前处理」。
+            </div>
+          </>
+        )}
+      </Modal>
+
       <Modal
         title="更正样本类型"
         open={typeFixOpen}
