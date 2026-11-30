@@ -1877,6 +1877,7 @@ class CaseViewSet(viewsets.ModelViewSet):
             "CREATE": "登记建档", "RECEIVE": "签收", "REJECT": "拒收",
             "UPDATE": "修改", "DELETE": "删除", "IMPORT": "批量导入",
             "RESAMPLE": "重采登记", "SUPPLEMENT": "补样登记",
+            "NO_REPORT": "不出报告", "RESTORE_REPORT": "撤销不出报告",
         }
 
         qs = AuditLog.objects.filter(
@@ -5494,7 +5495,7 @@ class NipptBioinfoViewSet(NipptBatchDeleteMixin, viewsets.ModelViewSet):
             qs = qs.filter(id__in=ids)
         # 2026-11-03：报告日期（Case.expected_completion）必填 —— 原来为空会静默用"今天"，
         # 生成出错误日期的报告；这里整批拦住（用户确认口径）
-        _pairs = list(qs)
+        _pairs = [p for p in qs if not p.report_exempt]     # 2026-11-30：人工「不出报告」的不再生成
         # 只校验「可出报告」的配对（有结果且 QC 正常）——未达标的本就不会生成，不该拖累整批
         _missing = [
             p for p in _pairs
@@ -5654,15 +5655,29 @@ class NipptBioinfoViewSet(NipptBatchDeleteMixin, viewsets.ModelViewSet):
 
     @staticmethod
     def _reportable_pairs(batch):
-        """达标（可出报告）= 有结果 且 QC 为 normal"""
-        return [p for p in batch.pairs.all()
+        """达标（可出报告）= 有结果 且 QC 为 normal
+
+        ⚠️ 必须重新查库：batch.pairs.all() 在有 prefetch 缓存时会把刚保存的
+        report_exempt 读成旧值 → 标记「不出报告」后批次状态不重算（2026-11-30 踩过）。
+        """
+        from .models import NipptBioinfoPair as _P
+        return [p for p in _P.objects.filter(batch_id=batch.id)
+                .select_related("case", "mother_sample", "father_sample")
                 if (p.result or "").strip() and not (p.qc_flag or "").strip()]
 
+    def _need_report_pairs(self, batch):
+        """需要报告的配对 = 达标 且 未被人工标记「不出报告」（2026-11-30）。
+
+        完成校验 / 待复核判定 / 待上传计数都必须用这个，不能用 _reportable_pairs，
+        否则标了「不出报告」的配对照样卡住批次。
+        """
+        return [p for p in self._reportable_pairs(batch) if not p.report_exempt]
+
     def _recompute_report_status(self, batch):
-        """达标配对是否都已上传报告 → 待复核；否则 待上传。已完成的不动。"""
+        """需要报告的配对是否都已上传报告 → 待复核；否则 待上传。已完成的不动。"""
         if batch.report_status == "COMPLETED":
             return
-        todo = self._reportable_pairs(batch)
+        todo = self._need_report_pairs(batch)
         done = [p for p in todo if p.report_file]
         new = "TO_REVIEW" if len(done) == len(todo) else "PENDING"
         if new != batch.report_status:
@@ -5683,6 +5698,8 @@ class NipptBioinfoViewSet(NipptBatchDeleteMixin, viewsets.ModelViewSet):
         if not pair:
             return Response({"error": "Pair not found"}, status=404)
 
+        if pair.report_exempt:
+            return Response({"error": "该配对已标记「不出报告」，请先撤销再上传报告"}, status=400)
         qc = (pair.qc_flag or "").strip()
         if not (pair.result or "").strip() or qc:
             reason = "结果未填" if not (pair.result or "").strip() else f"QC异常：{(pair.get_qc_flag_display() or qc)}"
@@ -5784,8 +5801,9 @@ class NipptBioinfoViewSet(NipptBatchDeleteMixin, viewsets.ModelViewSet):
         if batch.report_status == "COMPLETED":
             return Response({"error": "该批次报告已完成"}, status=400)
 
-        todo = self._reportable_pairs(batch)
-        missing = [p for p in todo if not p.has_report()]      # 任一格式即算已上传（2026-10-13）
+        todo = self._reportable_pairs(batch)                  # 达标（含人工豁免，豁免的也要推进到已完成）
+        missing = [p for p in self._need_report_pairs(batch) if not p.has_report()]   # 豁免的不再要求报告
+        exempt_n = len([p for p in todo if p.report_exempt])
         if missing:
             names = "、".join((p.case.pt_number or p.case.case_number) for p in missing)
             return Response({"error": f"以下配对还未上传报告：{names}"}, status=400)
@@ -5839,8 +5857,147 @@ class NipptBioinfoViewSet(NipptBatchDeleteMixin, viewsets.ModelViewSet):
 
         log_audit(request, "UPDATE", batch, {"report_status": {"old": "TO_REVIEW", "new": "COMPLETED",
                                                               "note": f"复核 {reviewer.username} / 审核 {auditor.username}"}})
-        return Response({"message": f"报告批次已完成（{len(todo)} 个达标配对，{len(ids)} 个样本转入已完成）",
+        _ex = f"（其中 {exempt_n} 个「不出报告」）" if exempt_n else ""
+        return Response({"message": f"报告批次已完成（{len(todo)} 个达标配对{_ex}，{len(ids)} 个样本转入已完成）",
                          "advanced_samples": len(ids), "report_status": "COMPLETED"})
+
+    # ── 2026-11-30 人工「不出报告」────────────────────────────────────────
+    @action(detail=True, methods=["post"], url_path="set-report-exempt")
+    def set_report_exempt(self, request, pk=None):
+        """标记「不出报告」（体 {pair_ids:[...], reason:"..."}）。
+
+        业务：有些样本因客户取消/退款等原因不出报告，但批次完成要求所有达标配对都有报告。
+        规则（用户 2026-11-30 确认）：
+        · 只对达标配对（有结果且 QC normal）生效；已上传报告的必须先删报告
+        · 批次报告已完成（COMPLETED）后不可再改
+        · 原因必填，写 WorkflowLog + AuditLog（案例管理可见）+ pair.report_history
+        · 两侧 CaseSample 打 report_exempt 徽标
+        """
+        return self._do_report_exempt(request, pk, exempt=True)
+
+    @action(detail=True, methods=["post"], url_path="clear-report-exempt")
+    def clear_report_exempt(self, request, pk=None):
+        """撤销「不出报告」（体同上，原因必填）。"""
+        return self._do_report_exempt(request, pk, exempt=False)
+
+    def _do_report_exempt(self, request, pk, exempt):
+        from django.db import transaction as _tx
+
+        batch = self.get_object()
+        if batch.report_status == "COMPLETED":
+            return Response({"error": "该批次报告已完成，不能再改「不出报告」"}, status=400)
+
+        reason = (request.data.get("reason") or "").strip()
+        if not reason:
+            return Response({"error": "请填写原因"}, status=400)
+
+        ids = request.data.get("pair_ids") or []
+        if not ids and request.data.get("pair_id"):
+            ids = [request.data.get("pair_id")]
+        ids = [str(x) for x in ids]
+        if not ids:
+            return Response({"error": "请选择要操作的配对"}, status=400)
+
+        pairs = list(batch.pairs.filter(id__in=ids)
+                     .select_related("case", "mother_sample", "father_sample"))
+        if len(pairs) != len(set(ids)):
+            return Response({"error": "有配对不属于本批次"}, status=400)
+
+        bad = []
+        for p in pairs:
+            tag = f"{p.case.pt_number or p.case.case_number}{p.father_label or ''}"
+            qc = (p.qc_flag or "").strip()
+            if not (p.result or "").strip() or qc:
+                bad.append(f"{tag}：未达标（本来就不出报告，无需标记）")
+            elif exempt and p.has_report():
+                bad.append(f"{tag}：已上传报告，请先删除报告再标记")
+            elif exempt and p.report_exempt:
+                bad.append(f"{tag}：已经是「不出报告」")
+            elif (not exempt) and not p.report_exempt:
+                bad.append(f"{tag}：当前不是「不出报告」")
+        if bad:
+            return Response({"error": "；".join(bad[:6]) + ("…" if len(bad) > 6 else "")}, status=400)
+
+        now = timezone.now()
+        label = "不出报告" if exempt else "撤销不出报告"
+        with _tx.atomic():
+            for p in pairs:
+                p.report_exempt = exempt
+                p.report_exempt_reason = reason if exempt else ""
+                p.report_exempt_by = request.user if exempt else None
+                p.report_exempt_at = now if exempt else None
+                hist = list(p.report_history or [])
+                hist.append({"action": "exempt" if exempt else "unexempt", "reason": reason,
+                             "by": getattr(request.user, "username", ""), "at": now.isoformat()})
+                p.report_history = hist
+                p.save(update_fields=["report_exempt", "report_exempt_reason", "report_exempt_by",
+                                      "report_exempt_at", "report_history", "updated_at"])
+
+                cs_ids = set(str(x) for x in (p.mother_sample.case_sample_ids or [])) | \
+                         set(str(x) for x in (p.father_sample.case_sample_ids or []))
+                for cs in CaseSample.objects.filter(id__in=cs_ids, case=p.case):
+                    cs.report_exempt = exempt
+                    cs.report_exempt_reason = reason if exempt else ""
+                    cs.save(update_fields=["report_exempt", "report_exempt_reason", "updated_at"])
+                    WorkflowLog.objects.create(
+                        case_sample=cs, stage="REPORT",
+                        action="NO_REPORT" if exempt else "RESTORE_REPORT",
+                        batch_number=batch.batch_number, operator=request.user,
+                        note=(f"{label}：{reason}" + (f"（{p.father_label}）" if p.father_label else "")),
+                    )
+                    log_audit(request, "NO_REPORT" if exempt else "RESTORE_REPORT", cs,
+                              changes={"report_exempt": {"old": (not exempt), "new": exempt},
+                                       "reason": {"old": "", "new": reason},
+                                       "pair": {"old": "", "new": str(p.id)}},
+                              entity_type="case_sample",
+                              entity_repr=f"{p.case.case_number}/{cs.test_sample_id or ''}")
+            self._recompute_report_status(batch)
+
+        return Response({
+            "message": f"已{'标记' if exempt else '撤销'} {len(pairs)} 个配对「{label}」",
+            "exempt": exempt, "count": len(pairs),
+            "pairs": NipptBioinfoPairSerializer(pairs, many=True, context={"request": request}).data,
+        })
+
+    @action(detail=False, methods=["get"], url_path="lookup-pt")
+    def lookup_pt(self, request):
+        """按 PT 号跨批次定位（报告模块检索用，2026-11-30）。
+
+        报告模块只能看到当前批次的配对；PT 检索在别的批次时，用它提示「在批次 X」并可跳转。
+        """
+        import re as _re
+        raw = (request.query_params.get("pt") or "").strip()
+        if not raw:
+            return Response({"pt": raw, "results": []})
+        # PT72630H / 72630HA / 72630 → 取数字主体（PT 号是案例级，后缀是疑父标签）
+        m = _re.search(r"(\d{3,})", raw)
+        if not m:
+            return Response({"pt": raw, "results": []})
+        digits = m.group(1)
+        suffix = (raw[m.end():] or "").strip().upper()
+        qs = (NipptBioinfoPair.objects
+              .select_related("batch", "case")
+              .filter(case__pt_number__icontains=digits)
+              .order_by("-batch__created_at"))
+        if suffix:
+            pool = list(qs[:300])
+            exact = [p for p in pool if (p.father_label or "").upper() == suffix]
+            # 精确优先（H 不吞 HA/HB）；没有精确命中再按前缀兜底（用户只输 H 想找这个男性）
+            picked = exact or [p for p in pool if (p.father_label or "").upper().startswith(suffix)]
+            qs = picked
+        out = {}
+        for p in list(qs)[:300]:
+            e = out.setdefault(str(p.batch_id), {
+                "batch_id": str(p.batch_id), "batch_number": p.batch.batch_number,
+                "report_status": p.batch.report_status, "pairs": [],
+            })
+            e["pairs"].append({
+                "id": str(p.id), "pt_number": p.case.pt_number or "",
+                "case_number": p.case.case_number, "father_label": p.father_label or "",
+                "has_report": p.has_report(), "report_exempt": p.report_exempt,
+            })
+        results = sorted(out.values(), key=lambda x: x["batch_number"], reverse=True)
+        return Response({"pt": raw, "results": results})
 
     @action(detail=True, methods=["post"])
     def add_manual_pair(self, request, pk=None):

@@ -451,6 +451,9 @@ class CaseSample(models.Model):
     )
     backup_released_at = models.DateTimeField(null=True, blank=True)
     priority = models.IntegerField(default=0)
+    # ── 2026-11-30 不出报告（人工豁免，来源于报告模块；案例列表灰色徽标）──
+    report_exempt = models.BooleanField(default=False, db_index=True)
+    report_exempt_reason = models.TextField(blank=True, default="")
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -1176,6 +1179,14 @@ class NipptBioinfoPair(models.Model):
     report_audited_at = models.DateTimeField(null=True, blank=True)
     # 报告上传/替换记录：[{action: upload|replace|keep, filename, prev_filename, by, at, size}]
     report_history = models.JSONField(default=list, blank=True)
+    # ── 2026-11-30 人工「不出报告」（报告模块操作列）──
+    #  达标配对因业务原因（客户取消/退款/仅内部参考…）不出报告：
+    #  批次完成不再要求这份报告，两侧样本照常推进到 COMPLETED，案例列表显示灰色徽标
+    report_exempt = models.BooleanField(default=False, db_index=True)
+    report_exempt_reason = models.TextField(blank=True, default="")
+    report_exempt_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    report_exempt_at = models.DateTimeField(null=True, blank=True)
 
     # QC Flag (optional)
     qc_flag = models.CharField(max_length=20, blank=True, default="", choices=QCFlag.choices, db_index=True)

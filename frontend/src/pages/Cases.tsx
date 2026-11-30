@@ -1162,6 +1162,11 @@ export default function Cases() {
                   })()}
                   {cs.received_at && <Text type="secondary" style={{ fontSize: 11 }}>接收: {fmtDate(cs.received_at)}</Text>}
                   {cs.collection_notes && <Tag color="orange" style={{ fontSize: 11, margin: 0 }}>备注: {cs.collection_notes}</Tag>}
+                  {cs.report_exempt && (
+                    <Tooltip title={`不出报告：${cs.report_exempt_reason || "（未填原因）"}（报告模块标记，审计历史可查）`}>
+                      <Tag color="default" style={{ fontSize: 11, margin: 0 }}>🚫 不出报告</Tag>
+                    </Tooltip>
+                  )}
                   <Button size="small" type="link" onClick={() => toggleHistory(cs.id)}>
                     {historyOpen.has(cs.id) ? "收起历史" : "实验历史"}
                   </Button>

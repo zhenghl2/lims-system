@@ -6,6 +6,7 @@ import {
   FileTextOutlined, DownloadOutlined, EyeOutlined, UploadOutlined,
   CheckCircleOutlined, ReloadOutlined, HistoryOutlined,
   MenuFoldOutlined, MenuUnfoldOutlined, FileAddOutlined, EditOutlined,
+  StopOutlined, UndoOutlined,
 } from "@ant-design/icons";
 import api from "../api/client";
 import dayjs from "dayjs";
@@ -274,6 +275,41 @@ export default function NipptReports() {
       const r = await api.get(`/cases/bioinfo/${selectedBatch.id}/`);
       setSelectedBatch(r.data);
     } catch {}
+  };
+
+  // ── 2026-11-30 人工「不出报告」：达标配对因客户取消等原因不出报告 ──
+  const [exemptRow, setExemptRow] = useState<any>(null);
+  const [exemptMode, setExemptMode] = useState<"set" | "clear">("set");
+  const [exemptReason, setExemptReason] = useState("");
+  const [exemptBusy, setExemptBusy] = useState(false);
+
+  const openExempt = (row: any, mode: "set" | "clear") => {
+    setExemptRow(row);
+    setExemptMode(mode);
+    setExemptReason("");
+  };
+
+  const submitExempt = async () => {
+    if (!selectedBatch || !exemptRow) return;
+    const reason = exemptReason.trim();
+    if (!reason) { message.warning("请填写原因"); return; }
+    setExemptBusy(true);
+    try {
+      await api.post(
+        `/cases/bioinfo/${selectedBatch.id}/${exemptMode === "set" ? "set-report-exempt" : "clear-report-exempt"}/`,
+        { pair_ids: [exemptRow.id], reason },
+      );
+      message.success(exemptMode === "set"
+        ? "已标记「不出报告」：批次完成不再要求这份报告，案例记录已留痕"
+        : "已撤销「不出报告」，这份报告重新纳入校验");
+      setExemptRow(null);
+      setExemptReason("");
+      await refreshDetail();
+    } catch (e: any) {
+      message.error(e?.response?.data?.error || "操作失败");
+    } finally {
+      setExemptBusy(false);
+    }
   };
 
   /** 时间统一北京时间（2026-10-16 修正）：接口返回 UTC(ISO, 带 Z)，
@@ -798,7 +834,56 @@ export default function NipptReports() {
   const reportable = rp.filter((p: any) => !notQualified(p));
   // 2026-10-13：Word/PDF 任一格式即算已上传
   const hasAnyReport = (p: any) => !!(p?.report_file_url || p?.report_file_pdf_url);
-  const reportMissing = reportable.filter((p: any) => !hasAnyReport(p));
+  // 2026-11-30：「不出报告」的配对不再要求上传，也不参与待复核计数
+  const exemptPairs = reportable.filter((p: any) => p.report_exempt);
+  const needReport = reportable.filter((p: any) => !p.report_exempt);
+  const reportMissing = needReport.filter((p: any) => !hasAnyReport(p));
+
+  // ── 2026-11-30 PT 检索：当前批次过滤 + 搜不到时提示在其他批次 ──
+  const [ptQuery, setPtQuery] = useState("");
+  const [ptHits, setPtHits] = useState<any[]>([]);
+  const [ptLookupBusy, setPtLookupBusy] = useState(false);
+  const ptFiltered = (() => {
+    const raw = ptQuery.trim().toUpperCase();
+    if (!raw) return rp;
+    const digits = raw.replace(/[^0-9]/g, "");
+    const suffix = raw.replace(/[0-9]/g, "").replace(/^PT/, "");
+    if (!digits) return rp;
+    return rp.filter((p: any) => {
+      const pt = String(p.pt_number || "").toUpperCase().replace(/[^0-9]/g, "");
+      const label = String(p.father_label || "").toUpperCase();
+      if (!pt.includes(digits)) return false;
+      if (suffix) return label === suffix || label.startsWith(suffix);
+      return true;
+    });
+  })();
+
+  // 本批次搜不到 → 查这个 PT 在哪个批次（只提示，不自动跳）
+  useEffect(() => {
+    const raw = ptQuery.trim();
+    if (!raw || ptFiltered.length > 0) { setPtHits([]); return; }
+    const t = window.setTimeout(async () => {
+      setPtLookupBusy(true);
+      try {
+        const r = await api.get("/cases/bioinfo/lookup-pt/", { params: { pt: raw } });
+        setPtHits(((r.data?.results || []) as any[])
+          .filter((x: any) => String(x.batch_id) !== String(selectedBatch?.id)));
+      } catch { setPtHits([]); } finally { setPtLookupBusy(false); }
+    }, 400);
+    return () => window.clearTimeout(t);
+  }, [ptQuery, ptFiltered.length, selectedBatch?.id]);
+
+  const openBatchById = async (batchId: string) => {
+    setDetailLoading(true);
+    setBatRev(undefined); setBatAud(undefined);
+    setRevSel({}); setAudSel({}); setNoteEdit({});
+    try {
+      const r = await api.get(`/cases/bioinfo/${batchId}/`);
+      setSelectedBatch(r.data);
+      setPtQuery(""); setPtHits([]);
+    } catch { message.error("加载失败"); }
+    finally { setDetailLoading(false); }
+  };
   // 2026-11-09：同一个人有多份样本（如 毛发/指甲，签收时共用同一个 PT）→ 只需一份进报告。
   // ⚠️ 不能只按 pt_number 分组：pt_number 是「案例级 PT」，同一个案例的两个不同疑父
   //    （HA / HB，不同人）也共用同一个 pt_number —— 那样会把两个人误判成"同一人两份样本"。
@@ -868,7 +953,9 @@ export default function NipptReports() {
       content: (
         <div style={{ fontSize: 12, lineHeight: 1.9 }}>
           <div>批次：<Text code>{selectedBatch.batch_number}</Text></div>
-          <div>可出报告配对：<b>{reportable.length}</b>（已全部上传） · 未达标配对：<b>{rp.length - reportable.length}</b>（不参与，保持「有失败」）</div>
+          <div>可出报告配对：<b>{needReport.length}</b>（已全部上传）
+            {exemptPairs.length > 0 && <> · 不出报告：<b>{exemptPairs.length}</b>（不要求报告，照常完成）</>}
+            {" "}· 未达标配对：<b>{rp.length - reportable.length}</b>（不参与，保持「有失败」）</div>
           <div>复核人：<b>{uname(revVal)}</b> · 审核人：<b>{uname(audVal)}</b></div>
           <div style={{ color: "#8c8c8c" }}>完成后：这些配对对应的 case 在案例管理里变为「已完成」；未达标的 case 保持「有失败」。</div>
         </div>
@@ -1033,6 +1120,14 @@ export default function NipptReports() {
             </Tooltip>
           );
         }
+        if (r.report_exempt) {
+          return (
+            <Tooltip title={`不出报告：${r.report_exempt_reason || "（未填原因）"}${
+              r.report_exempt_by_name ? ` —— ${r.report_exempt_by_name} ${fmtDT(r.report_exempt_at)}` : ""}`}>
+              <Tag color="default" style={{ margin: 0 }}>🚫 不出报告</Tag>
+            </Tooltip>
+          );
+        }
         if (!hasAnyReport(r)) return <Tag color="orange" style={{ margin: 0 }}>⏳ 待上传</Tag>;
         const h = lastHist(r);
         const fmts = [r.report_file_url ? "Word" : "", r.report_file_pdf_url ? "PDF" : ""].filter(Boolean).join(" + ");
@@ -1188,7 +1283,7 @@ ${histLine(h)}`}>
           onChange={(e) => setNoteEdit(prev => ({ ...prev, [r.id]: e.target.value }))}
           onBlur={() => saveNote(r)} style={{ width: 150 }} />
       ) },
-    { title: "操作", key: "act", width: 135, fixed: "right" as const,
+    { title: "操作", key: "act", width: 250, fixed: "right" as const,
       render: (_: any, r: any) => {
         const bad = notQualified(r);
         return (
@@ -1199,6 +1294,24 @@ ${histLine(h)}`}>
             <Button size="small" icon={<CheckCircleOutlined />} disabled={bad || !canAudit}
               title={!canAudit ? "无编辑权限，请联系管理员" : undefined}
               onClick={() => doSetReview(r, "audit")}>审核</Button>
+            {r.report_exempt ? (
+              <Tooltip title={`撤销「不出报告」后可重新上传/生成报告${r.report_exempt_reason ? `（原因：${r.report_exempt_reason}）` : ""}`}>
+                <Button size="small" icon={<UndoOutlined />} disabled={!canAudit || doneReport}
+                  title={!canAudit ? "无编辑权限，请联系管理员" : undefined}
+                  onClick={() => openExempt(r, "clear")}>撤销</Button>
+              </Tooltip>
+            ) : (
+              <Tooltip title={
+                bad ? "未达标配对本来就不出报告，无需标记"
+                  : hasAnyReport(r) ? "已上传报告：请先删除报告再标记"
+                    : "因业务原因不出报告：批次完成不再要求这份报告，案例留痕"
+              }>
+                <Button size="small" danger icon={<StopOutlined />}
+                  disabled={bad || hasAnyReport(r) || !canAudit || doneReport}
+                  title={!canAudit ? "无编辑权限，请联系管理员" : undefined}
+                  onClick={() => openExempt(r, "set")}>不出报告</Button>
+              </Tooltip>
+            )}
           </Space>
         );
       } },
@@ -1261,13 +1374,21 @@ ${histLine(h)}`}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, flexWrap: "wrap", gap: 8 }}>
               <Space>
                 <Text>配对: <b>{rp.length}</b></Text>
-                <Text>可出报告: <b>{reportable.length}</b></Text>
-                <Text>已上传报告: <b>{reportable.length - reportMissing.length}</b>/{reportable.length}</Text>
+                <Text>可出报告: <b>{needReport.length}</b></Text>
+                <Text>已上传报告: <b>{needReport.length - reportMissing.length}</b>/{needReport.length}</Text>
+                {exemptPairs.length > 0 && (
+                  <Tooltip title="人工标记「不出报告」的配对：不要求上传报告，批次完成时照常推进到已完成">
+                    <Text type="secondary">不出报告: <b>{exemptPairs.length}</b></Text>
+                  </Tooltip>
+                )}
                 {rp.length > reportable.length && (
                   <Text type="warning">未达标（不出报告）: <b>{rp.length - reportable.length}</b></Text>
                 )}
               </Space>
               <Space>
+                <Input.Search allowClear placeholder="PT 检索：72630 / PT72630H" style={{ width: 210 }}
+                  value={ptQuery} onChange={(e: any) => setPtQuery(e.target.value)}
+                  onSearch={(v: string) => setPtQuery(v)} />
                 <Button icon={<ReloadOutlined />} onClick={refreshDetail}>刷新报告列表</Button>
                 <Tooltip title="文件名带 PT 编号 → 按 PT 匹配；没有 PT 的（泰国报告常用外部编号，如 WRM038_Report_xxx）→ 按外部编号匹配">
                   <Button type="primary" icon={<UploadOutlined />}
@@ -1275,7 +1396,7 @@ ${histLine(h)}`}>
                 </Tooltip>
                 {(() => {
                   const n = (selectedBatch?.pairs || []).filter(
-                    (p: any) => !notQualified(p) && !p.report_date).length;
+                    (p: any) => !notQualified(p) && !p.report_exempt && !p.report_date).length;
                   return n > 0 ? (
                     <Tooltip title="这些配对没有报告日期，生成报告会被拦住；点表格里的红色「未填」补齐">
                       <Text type="danger" style={{ fontSize: 12, fontWeight: 600 }}>缺报告日期 {n}</Text>
@@ -1305,11 +1426,38 @@ ${histLine(h)}`}>
             )}
             {/* 2026-10-30 性能：86 对 × 每行多个 antd 控件 = 400+ Select / 600+ input，
                 全量渲染首屏 ~1.5s。改分页（默认 25/页）只渲染当前页。 */}
+            {ptQuery.trim() && (
+              ptFiltered.length > 0 ? (
+                <Alert type="info" showIcon style={{ marginBottom: 8 }}
+                  message={<span style={{ fontSize: 12 }}>
+                    筛选「{ptQuery}」：本批次命中 <b>{ptFiltered.length}</b> 对
+                    <Button type="link" size="small" onClick={() => setPtQuery("")}>清除</Button>
+                  </span>} />
+              ) : (
+                <Alert type={ptHits.length ? "warning" : "info"} showIcon style={{ marginBottom: 8 }}
+                  message={<span style={{ fontSize: 12 }}>
+                    本批次没有「{ptQuery}」{ptLookupBusy ? "，正在查其他批次…" : ""}
+                    {!ptLookupBusy && ptHits.length === 0 ? "（其他批次也没有）" : ""}
+                    {ptHits.map((h: any) => (
+                      <span key={h.batch_id}>
+                        {" ；在批次 "}
+                        <b>{h.batch_number}</b>
+                        {`（${h.pairs.length} 对${h.report_status === "COMPLETED" ? "，报告已完成" : ""}）`}
+                        <Button type="link" size="small" onClick={() => openBatchById(h.batch_id)}>打开</Button>
+                      </span>
+                    ))}
+                    {ptHits.length === 0 && !ptLookupBusy && (
+                      <Button type="link" size="small" onClick={() => setPtQuery("")}>清除</Button>
+                    )}
+                  </span>} />
+              )
+            )}
             <Table
               size="small"
               rowKey="id"
+              key={ptQuery.trim() || "all"}
               columns={pairColumns}
-              dataSource={selectedBatch.pairs || []}
+              dataSource={ptFiltered}
               pagination={{
                 defaultPageSize: 25,
                 pageSizeOptions: [25, 50, 100, 200],
@@ -1346,6 +1494,42 @@ ${histLine(h)}`}>
                   : <div className="nippt-report-preview" dangerouslySetInnerHTML={{ __html: previewHtml }} />}
             </Modal>
             <Modal
+              title={exemptMode === "set" ? "标记「不出报告」" : "撤销「不出报告」"}
+              open={!!exemptRow}
+              onCancel={() => setExemptRow(null)}
+              onOk={submitExempt}
+              okText={exemptMode === "set" ? "确认不出报告" : "确认撤销"}
+              cancelText="取消"
+              okButtonProps={{ danger: exemptMode === "set" }}
+              confirmLoading={exemptBusy}
+              width={520}
+            >
+              {exemptRow && (
+                <div style={{ fontSize: 13 }}>
+                  <div style={{ marginBottom: 10 }}>
+                    <Text code>{selectedBatch?.batch_number}</Text>{" "}
+                    <Text code>{exemptRow.pt_number || exemptRow.case_number}</Text>{" "}
+                    <Tag style={{ margin: 0 }}>{exemptRow.father_label || "—"}</Tag>{" "}
+                    <Text>{exemptRow.father_name || ""}</Text>
+                  </div>
+                  {exemptMode === "set" ? (
+                    <Alert type="warning" showIcon style={{ marginBottom: 10, fontSize: 12 }}
+                      message="标记后：① 批次完成不再要求这份配对上传报告；② 两侧样本照常推进到「已完成」；③ 案例管理显示灰色「不出报告」徽标并记录原因（审计历史可查）。" />
+                  ) : (
+                    <Alert type="info" showIcon style={{ marginBottom: 10, fontSize: 12 }}
+                      message={<span>撤销后这份报告重新纳入校验（当前原因：
+                        <b>{exemptRow.report_exempt_reason || "—"}</b>）。</span>} />
+                  )}
+                  <div style={{ marginBottom: 4 }}><Text type="danger">*</Text> 原因</div>
+                  <Input.TextArea rows={3} value={exemptReason} maxLength={200} showCount
+                    placeholder={exemptMode === "set"
+                      ? "例如：客户取消订单 / 退款 / 结果仅供内部参考 / 客户要求暂不出报告"
+                      : "例如：客户恢复要求出报告"}
+                    onChange={(e: any) => setExemptReason(e.target.value)} />
+                </div>
+              )}
+            </Modal>
+            <Modal
               title={<Space><FileAddOutlined /> 生成报告 — <Text code>{selectedBatch.batch_number}</Text></Space>}
               open={genOpen}
               width={900}
@@ -1368,7 +1552,7 @@ ${histLine(h)}`}>
               <Table
                 size="small" rowKey="id" pagination={false}
                 scroll={{ y: 320 }}
-                dataSource={(selectedBatch?.pairs || []).filter((p: any) => !notQualified(p))}
+                dataSource={(selectedBatch?.pairs || []).filter((p: any) => !notQualified(p) && !p.report_exempt)}
                 rowSelection={{
                   selectedRowKeys: genPicked,
                   onChange: (keys: any) => setGenPicked(keys as string[]),

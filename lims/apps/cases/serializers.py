@@ -65,6 +65,7 @@ class CaseSampleSerializer(serializers.ModelSerializer):
             "redo_of", "redo_count",
             "workflow_stage", "is_active",
             "is_backup", "backup_released", "backup_released_at",
+            "report_exempt", "report_exempt_reason",
             "arrival_date", "actual_sample_type", "preservation_method",
             "receipt_note",
             "rejection_reason", "rejection_note", "external_id",
@@ -2379,6 +2380,7 @@ class NipptBioinfoPairSerializer(serializers.ModelSerializer):
     report_file_sex_url = serializers.SerializerMethodField()     # 2026-10-21 额外报告（性别）Word
     report_file_sex_pdf_url = serializers.SerializerMethodField() # 2026-10-21 额外报告（性别）PDF
     report_reviewer_name = serializers.SerializerMethodField()
+    report_exempt_by_name = serializers.SerializerMethodField()   # 2026-11-30 不出报告操作人
     # 2026-11-18：能否「只补性别报告」（前端据此显示补录按钮）
     sex_report_ready = serializers.SerializerMethodField()
     sex_report_hint = serializers.SerializerMethodField()
@@ -2415,6 +2417,9 @@ class NipptBioinfoPairSerializer(serializers.ModelSerializer):
         # _sex_state 的第二个返回值；放这里是因为 _sex_state 是私有方法
         return self._sex_state(obj)[1]
     report_auditor_name = serializers.SerializerMethodField()
+
+    def get_report_exempt_by_name(self, obj):
+        return _user_display_name(getattr(obj, "report_exempt_by", None))
 
     def get_report_reviewer_name(self, obj):
         return _user_display_name(getattr(obj, "report_reviewer", None))
@@ -2613,6 +2618,8 @@ class NipptBioinfoPairSerializer(serializers.ModelSerializer):
             "report_auditor", "report_auditor_name", "report_note", "report_version",
             "has_appendix", "appendix_file_url",
             "report_reviewed_at", "report_audited_at", "report_history",
+            "report_exempt", "report_exempt_reason", "report_exempt_by", "report_exempt_by_name",
+            "report_exempt_at",
             "case_notes", "case_note_samples",
             "report_date", "sample_dates",
             "qc_flag", "qc_flag_display",
