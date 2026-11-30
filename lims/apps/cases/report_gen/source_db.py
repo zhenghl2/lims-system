@@ -68,16 +68,36 @@ def case_client_id(case):
 
 
 def _father_identity(pair):
-    """父方的「人」的标识：该疑父条目对应的 CaseSample 集合。
+    """父方的「人」的标识：该疑父条目对应的 CaseSample 集合（重采/重做归一到根样本）。
 
     同一父亲在两个批次各配一次（母亲重采/补样后常见）→ 身份相同，不算多疑父；
     父方 bioinfo 条目在每批次都是新行，不能用 father_sample_id 判身份。
+
+    2026-11-30 修：同一个人「原样本失败 + 重采」也会产生两条父方 CaseSample
+    （PT72770H / PT72770H_T1，后者 redo_of 指向前者）。原来直接比 case_sample_ids
+    → 判成两个疑父 → 报告文件名多出 a/b 后缀（用户报障 PT72770b）。
+    现在沿 redo_of / resample_of 向上归一到根样本：同一人的多次检测 → 同一个 root；
+    真正的多疑父是不同的人 → 不同 root，判定不变。
     """
     try:
-        ids = tuple(sorted(str(x) for x in (pair.father_sample.case_sample_ids or [])))
+        ids = list(pair.father_sample.case_sample_ids or [])
     except Exception:                              # noqa: BLE001
-        ids = ()
-    return ids or ("__row__" + str(pair.father_sample_id),)
+        ids = []
+    if not ids:
+        return ("__row__" + str(pair.father_sample_id),)
+
+    roots = []
+    for cid in ids:
+        cs = CaseSample.objects.filter(id=cid).first()
+        depth = 0
+        while cs is not None and depth < 10:       # 防数据环
+            up = getattr(cs, "redo_of", None) or getattr(cs, "resample_of", None)
+            if up is None:
+                break
+            cs = up
+            depth += 1
+        roots.append(str(cs.id) if cs is not None else str(cid))
+    return tuple(sorted(roots))
 
 
 def _multi_father(pair):
