@@ -5462,6 +5462,73 @@ class NipptBioinfoViewSet(NipptBatchDeleteMixin, viewsets.ModelViewSet):
     # ══════════════════════════════════════════════════════════════════
     # 报告生成（2026-10-12）：生信模块上传附表 .last → 报告模块按需生成
     # ══════════════════════════════════════════════════════════════════
+    def _appendix_pair_meta(self, pair, cs_map=None):
+        """附表上传用的配对标识（2026-11-30）。
+
+        同一男性多个样本类型（血痕/毛发）会生成多个 pair，PT 号 + 父标签完全相同，
+        文件名无法区分 —— 所以要把「父方样本类型」带给前端让人选。
+        """
+        import re as _re
+        ids = list(getattr(pair.father_sample, "case_sample_ids", None) or [])
+        cs = None
+        for cid in ids:
+            cs = (cs_map or {}).get(str(cid)) or CaseSample.objects.filter(id=cid).first()
+            if cs:
+                break
+        pt = ""
+        if cs:
+            m = _re.search(r"(PT\s*\d+)", cs.test_sample_id or "", _re.I)
+            pt = nippt_pt_norm(m.group(1)) if m else (cs.test_sample_id or "")
+        return {
+            "pair_id": str(pair.id),
+            "case": pair.case.case_number if pair.case else "",
+            "pt": pt,
+            "label": pair.father_label or "",
+            "father_name": getattr(pair.father_sample, "patient_name", "") or "",
+            "father_sample_type": (cs.get_sample_source_display() or cs.sample_source) if cs else "",
+            "father_sample_id": (cs.test_sample_id or "") if cs else "",
+            "has_appendix": bool(pair.appendix_file),
+            "result": pair.result or "",
+        }
+
+    @action(detail=True, methods=["post"], url_path="upload-appendix")
+    def upload_appendix(self, request, pk=None):
+        """给单个配对上传附表（2026-11-30）。
+
+        用途：同一男性有血痕 + 毛发两个样本类型时，两个 pair 的 PT 号/父标签相同，
+        批量按文件名匹配必然歧义 —— 前端每行给一个按钮，直接指定目标配对。
+        """
+        import os as _os
+
+        batch = self.get_object()
+        pair_id = (request.data.get("pair_id") or "").strip()
+        f = request.FILES.get("file")
+        if not f:
+            f = (request.FILES.getlist("files") or [None])[0]
+        if not pair_id:
+            raise ValidationError("缺少 pair_id")
+        if not f:
+            raise ValidationError("请选择 .last 文件")
+        if not (getattr(f, "name", "") or "").lower().endswith(".last"):
+            return Response({"error": "只支持 .last 附表文件"}, status=400)
+
+        pair = (batch.pairs.filter(id=pair_id)
+                .select_related("case", "mother_sample", "father_sample").first())
+        if not pair:
+            raise ValidationError("该配对不属于本批次")
+        replaced = bool(pair.appendix_file)
+        pair.appendix_file.save(_os.path.basename(f.name), f, save=True)
+        try:
+            from lims.apps.audit.utils import log_audit as _log
+            _log(request, "UPDATE", pair,
+                 changes={"appendix_file": {"old": "已存在" if replaced else "", "new": f.name}},
+                 entity_type="nippt_bioinfo_pair", entity_repr=str(pair.id))
+        except Exception:      # noqa: BLE001
+            pass
+        meta = self._appendix_pair_meta(pair)
+        meta["replaced"] = replaced
+        return Response({"ok": True, "pair": meta})
+
     @action(detail=True, methods=["post"], url_path="upload-appendices")
     def upload_appendices(self, request, pk=None):
         """上传报告附表(.last)：按文件名里的 PT 号 + 父标签匹配本批次配对，存到 pair.appendix_file。"""
@@ -5482,11 +5549,20 @@ class NipptBioinfoViewSet(NipptBatchDeleteMixin, viewsets.ModelViewSet):
                             status=400)
 
         # 本批次配对索引：(归一化PT号, 父标签) → [pair]
+        _pairs = list(batch.pairs.select_related("mother_sample", "father_sample", "case"))
+        _all_ids = set()
+        for p in _pairs:
+            _all_ids.update(str(x) for x in (p.mother_sample.case_sample_ids or []))
+            _all_ids.update(str(x) for x in (p.father_sample.case_sample_ids or []))
+        cs_map = {str(c.id): c for c in CaseSample.objects.filter(id__in=list(_all_ids))}
         idx = {}
-        for p in batch.pairs.select_related("mother_sample", "father_sample"):
+        for p in _pairs:
             ids = list(p.mother_sample.case_sample_ids or []) + list(p.father_sample.case_sample_ids or [])
             labels = [(p.father_label or "").upper()]
-            for cs in CaseSample.objects.filter(id__in=ids):
+            for cid in ids:
+                cs = cs_map.get(str(cid))
+                if not cs:
+                    continue
                 m = _re.search(r"(PT\s*\d+)", cs.test_sample_id or "", _re.I)
                 if not m:
                     continue
@@ -5495,8 +5571,21 @@ class NipptBioinfoViewSet(NipptBatchDeleteMixin, viewsets.ModelViewSet):
                 if p not in idx[key]:
                     idx[key].append(p)
 
-        matched, failed = [], []
-        for f in files:
+        # 2026-11-30：前端为歧义文件指定目标配对后重新提交
+        #   mapping = {"0": "<pair_id>", "some.last": "<pair_id>"}（文件序号 或 文件名）
+        mapping = request.data.get("mapping") or {}
+        if isinstance(mapping, str):
+            try:
+                import json as _json
+                mapping = _json.loads(mapping or "{}")
+            except Exception:      # noqa: BLE001
+                mapping = {}
+        if not isinstance(mapping, dict):
+            mapping = {}
+        _pair_by_id = {str(p.id): p for p in _pairs}
+
+        matched, failed, ambiguous = [], [], []
+        for _i, f in enumerate(files):
             fname = getattr(f, "name", "") or ""
             parts = _re.split(r"\.unif", fname, flags=_re.I)
             h_val = parts[1] if len(parts) > 1 else fname
@@ -5511,15 +5600,46 @@ class NipptBioinfoViewSet(NipptBatchDeleteMixin, viewsets.ModelViewSet):
             if not cands:
                 failed.append({"file": fname, "reason": "本批次没有匹配的配对（PT=%s 标签=%s）" % (pt_h, label)})
                 continue
-            if len(cands) > 1:
-                failed.append({"file": fname, "reason": "匹配到 %d 个配对（同 PT 多疑父时请在文件名里带 HA/HB）" % len(cands)})
+
+            # ① 指定了目标 → 用它（必须属于本批次且在该 PT 的候选里，避免传错人）
+            picked = None
+            _want = (mapping.get(str(_i)) or mapping.get(fname) or "").strip()
+            if _want:
+                _p = _pair_by_id.get(_want)
+                if not _p:
+                    failed.append({"file": fname, "reason": "指定的配对不属于本批次"})
+                    continue
+                if _p not in cands:
+                    failed.append({"file": fname, "reason": "指定的配对与文件名 PT=%s 不匹配" % pt_h})
+                    continue
+                picked = _p
+
+            # ② 没指定且候选唯一 → 直接用
+            if picked is None and len(cands) == 1:
+                picked = cands[0]
+
+            # ③ 仍有歧义 → 交回前端选（同 PT 多样本类型：血痕/毛发…）
+            if picked is None:
+                ambiguous.append({
+                    "file": fname,
+                    "index": _i,
+                    "pt": pt_h,
+                    "label": label,
+                    "reason": "同一 PT 有 %d 个样本类型，请指定这一份附表属于哪一个" % len(cands),
+                    "candidates": [self._appendix_pair_meta(p, cs_map) for p in cands],
+                })
                 continue
-            pair = cands[0]
-            pair.appendix_file.save(_os.path.basename(fname), f, save=True)
-            matched.append({"file": fname, "pair_id": str(pair.id), "pt": pt_h, "label": label,
-                            "case": pair.case.case_number if pair.case else ""})
+
+            replaced = bool(picked.appendix_file)
+            picked.appendix_file.save(_os.path.basename(fname), f, save=True)
+            row = {"file": fname, "pair_id": str(picked.id), "pt": pt_h, "label": label,
+                   "case": picked.case.case_number if picked.case else "",
+                   "father_sample_type": self._appendix_pair_meta(picked, cs_map).get("father_sample_type", ""),
+                   "replaced": replaced}
+            matched.append(row)
         return Response({"matched": len(matched), "failed": len(failed),
-                         "details": matched, "errors": failed})
+                         "ambiguous": len(ambiguous),
+                         "details": matched, "errors": failed, "pending": ambiguous})
 
     def _pair_brief(self, pair):
         """给前端的结果行：配对的可读标识。"""

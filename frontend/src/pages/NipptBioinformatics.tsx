@@ -135,11 +135,18 @@ export default function NipptBioinformatics() {
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [appendixModalOpen, setAppendixModalOpen] = useState(false);
   const [appendixErrors, setAppendixErrors] = useState<any[]>([]);
+  // 2026-11-30：同一男性多个样本类型（血痕/毛发…）→ PT 号+标签相同，文件名区分不了，
+  // 后端返回 pending 让操作员指定；另支持每行单独上传
+  const [appendixPending, setAppendixPending] = useState<any[]>([]);
+  const [appendixPick, setAppendixPick] = useState<Record<string, string>>({});
+  const [pairUploadId, setPairUploadId] = useState<string>("");
   // 2026-11-18：补做配对（已完成批次里补进待分析疑父）
   const [appendOpen, setAppendOpen] = useState(false);
   const [appendLoading, setAppendLoading] = useState(false);
   const [appendItems, setAppendItems] = useState<any[]>([]);
   const appendixFileRef = useRef<HTMLInputElement>(null);
+  const appendixRetryRef = useRef<File[]>([]);        // 歧义文件原始 File（重新提交用）
+  const pairUploadRef = useRef<HTMLInputElement>(null);
 const PERSONS = ["郑海灵","祝兴强","吴书凌","叶丽婷","何家宇","胡煜敏","付慧珠","杜兴琼","龙雨青","张斯栋","郭爽洁","林琦","林洋鸿","杨思婷","李彩娟"];
 // 生信模块默认操作人/审核人（后端建批次时也会写入，这里兜底显示空批次）
 const DEFAULT_OPERATOR = "郑海灵";
@@ -366,22 +373,59 @@ const [reviewers, setReviewers] = useState<Record<string,string>>({});
   };
 
   /** 附表(.last)上传：按 PT 号匹配本批次配对（与 CSV/xlsx 导入同一入口，按扩展名自动分流） */
-  const uploadAppendices = async (files: File[]) => {
+  /** 附表(.last)上传：按 PT 号匹配；同 PT 多样本类型时返回 pending 让用户指定 */
+  const uploadAppendices = async (files: File[], mapping?: Record<string, string>, keepRetry = true) => {
     if (!selectedBatch) return;
     try {
       const fd = new FormData();
       files.forEach((f) => fd.append("files", f));
+      if (mapping && Object.keys(mapping).length) fd.append("mapping", JSON.stringify(mapping));
       const r = await api.post(`/cases/bioinfo/${selectedBatch.id}/upload-appendices/`, fd, { timeout: 600000 });
       const d = r.data || {};
-      if (d.matched && !d.failed) message.success(`附表上传成功：已匹配并保存 ${d.matched} 个`);
-      else if (d.matched && d.failed) message.warning(`附表：成功 ${d.matched} 个，未匹配 ${d.failed} 个`);
-      else if (!d.matched && d.failed) message.error(`附表：${d.failed} 个全部未匹配上，请核对文件名里的 PT 号`);
+      const nOk = d.matched || 0, nBad = d.failed || 0, nAmb = d.ambiguous || 0;
+      if (nOk && !nBad && !nAmb) message.success(`附表上传成功：已保存 ${nOk} 个`);
+      else if (nAmb) message.warning(`附表：已保存 ${nOk} 个，${nAmb} 个文件需要指定样本类型`);
+      else if (nOk && nBad) message.warning(`附表：成功 ${nOk} 个，未匹配 ${nBad} 个`);
+      else if (nBad) message.error(`附表：${nBad} 个全部未匹配上，请核对文件名里的 PT 号`);
       else message.info("没有可处理的文件");
-      if (d.failed) { setAppendixErrors(d.errors || []); setAppendixModalOpen(true); }
+
+      setAppendixErrors(d.errors || []);
+      const pend = d.pending || [];
+      setAppendixPending(pend);
+      if (keepRetry) appendixRetryRef.current = files;
+      // 只有一个候选时自动预选，减少点击
+      const pre: Record<string, string> = {};
+      pend.forEach((p: any) => {
+        if ((p.candidates || []).length === 1) pre[String(p.index)] = p.candidates[0].pair_id;
+      });
+      setAppendixPick(pre);
+      if (pend.length || (d.errors || []).length) setAppendixModalOpen(true);
+      if (!pend.length && (d.errors || []).length === 0 && nOk) setAppendixModalOpen(false);
       await fetchDetail(selectedBatch.id);
     } catch (e: any) {
       message.error("附表上传失败：" + (e?.response?.data?.detail || e?.message || ""));
     }
+  };
+
+  /** 为有歧义的文件指定样本类型后重新提交（只提交这些文件） */
+  const submitAppendixPicks = async () => {
+    const src = appendixRetryRef.current || [];
+    const picked: { file: File; pair_id: string }[] = [];
+    for (const p of appendixPending) {
+      const pid = appendixPick[String(p.index)];
+      const f = src[p.index];
+      if (!pid || !f) continue;
+      picked.push({ file: f, pair_id: pid });
+    }
+    if (!picked.length) { message.warning("请先为文件选择对应的样本类型"); return; }
+    if (picked.length < appendixPending.length) {
+      message.warning(`还有 ${appendixPending.length - picked.length} 个文件没选样本类型`);
+      return;
+    }
+    const mapping: Record<string, string> = {};
+    picked.forEach((x, i) => { mapping[String(i)] = x.pair_id; });
+    setAppendixModalOpen(false);
+    await uploadAppendices(picked.map((x) => x.file), mapping);
   };
 
   const handleImport = async (file: File) => {
@@ -455,14 +499,27 @@ const [reviewers, setReviewers] = useState<Record<string,string>>({});
         ? <Tooltip title={v}><span style={{ cursor: "default" }}>{v}</span></Tooltip>
         : emptyText },
     { title: "PT#", dataIndex: "pt_number", key: "pt", width: 85 },
-    { title: "附表", key: "apx", width: 90, render: (_: any, r: PairItem) => {
+    { title: "附表", key: "apx", width: 108, render: (_: any, r: PairItem) => {
         const anyR = r as any;
-        if (anyR.has_appendix) {
-          return anyR.appendix_file_url
-            ? <Tooltip title="查看 .last"><a href={anyR.appendix_file_url} target="_blank" rel="noreferrer" style={{ fontSize: 12 }}>✓ 已传</a></Tooltip>
-            : <Text type="success" style={{ fontSize: 12 }}>✓ 已传</Text>;
-        }
-        return <Text type="danger" style={{ fontSize: 12 }}>缺</Text>;
+        const tip = anyR.father_sample_type
+          ? `单独上传附表到这个配对（${anyR.father_sample_type}）` : "单独上传附表到这个配对";
+        return (
+          <Space size={4}>
+            {anyR.has_appendix
+              ? (anyR.appendix_file_url
+                  ? <Tooltip title="查看 .last"><a href={anyR.appendix_file_url} target="_blank" rel="noreferrer" style={{ fontSize: 12 }}>✓ 已传</a></Tooltip>
+                  : <Text type="success" style={{ fontSize: 12 }}>✓ 已传</Text>)
+              : <Text type="danger" style={{ fontSize: 12 }}>缺</Text>}
+            <Tooltip title={tip}>
+              <Button size="small" type="text" icon={<UploadOutlined />}
+                style={{ padding: 0, height: 18, width: 18, minWidth: 18 }}
+                onClick={() => {
+                  setPairUploadId(anyR.id);
+                  if (pairUploadRef.current) { pairUploadRef.current.value = ""; pairUploadRef.current.click(); }
+                }} />
+            </Tooltip>
+          </Space>
+        );
       } },
     { title: "来源", dataIndex: "case_source", key: "src2", width: 70, render: (v: string) => <Text style={{fontSize:12}}>{v || "—"}</Text> },
     { title: "备注", key: "cnotes", width: 180, render: (_: any, r: PairItem) => renderCaseNoteTags(r) },
@@ -672,6 +729,26 @@ const [reviewers, setReviewers] = useState<Record<string,string>>({});
                   const fs = Array.from(e.target.files || []);
                   if (fs.length) uploadAppendices(fs);
                 }} />
+              {/* 行内上传：直接指定配对，不做 PT 匹配（同 PT 多类型时最稳） */}
+              <input ref={pairUploadRef} type="file" accept=".last" style={{ display: "none" }}
+                onChange={async (e) => {
+                  const f = (e.target.files || [])[0];
+                  const pid = pairUploadId;
+                  if (!f || !pid || !selectedBatch) return;
+                  try {
+                    const fd = new FormData();
+                    fd.append("pair_id", pid);
+                    fd.append("file", f);
+                    const r = await api.post(`/cases/bioinfo/${selectedBatch.id}/upload-appendix/`, fd, { timeout: 600000 });
+                    const pt = r.data?.pair || {};
+                    message.success(`附表已上传${pt.father_sample_type ? "：" + pt.father_sample_type : ""}${pt.replaced ? "（覆盖了旧文件）" : ""}`);
+                    fetchDetail(selectedBatch.id);
+                  } catch (err: any) {
+                    message.error("附表上传失败：" + (err?.response?.data?.detail || err?.message || ""));
+                  } finally {
+                    setPairUploadId("");
+                  }
+                }} />
               {selectedBatch.status !== "COMPLETED" && <Popconfirm title="Delete?" onConfirm={() => handleDelete(selectedBatch.id)}><Button size="small" danger icon={<DeleteOutlined />} /></Popconfirm>}
             </Space>}>
             <Table dataSource={selectedBatch.pairs || []} columns={pairColumns} rowKey="id" size="small" pagination={false} loading={batchLoading} scroll={{ x: 1955 }} style={{ marginBottom: hasUnpaired ? 12 : 0 }} />
@@ -773,17 +850,51 @@ const [reviewers, setReviewers] = useState<Record<string,string>>({});
             }))} /></>) : <Alert type="warning" message="No completed HybSeq batches." />}
       </Modal>
 
-      {/* 附表未匹配清单 */}
-      <Modal title="附表未匹配清单" open={appendixModalOpen} width={760}
-        onOk={() => setAppendixModalOpen(false)} onCancel={() => setAppendixModalOpen(false)}
-        footer={<Button type="primary" onClick={() => setAppendixModalOpen(false)}>知道了</Button>}>
-        <Alert type="warning" showIcon style={{ marginBottom: 10 }}
-          message={<span style={{ fontSize: 12 }}>文件名里的 PT 号必须能在<b>本批次</b>找到对应配对。请检查：文件名是否含 PT 号、HA/HB 后缀是否与配对一致。</span>} />
-        <Table size="small" pagination={false} rowKey="file" dataSource={appendixErrors}
-          columns={[
-            { title: "文件名", dataIndex: "file", ellipsis: true },
-            { title: "原因", dataIndex: "reason", width: 300 },
-          ]} />
+      {/* 附表：歧义指定 + 未匹配清单 */}
+      <Modal title="附表上传" open={appendixModalOpen} width={860}
+        onCancel={() => setAppendixModalOpen(false)}
+        footer={<Space>
+          {appendixPending.length > 0 && (
+            <Button type="primary" onClick={submitAppendixPicks}>确认并上传</Button>
+          )}
+          <Button onClick={() => setAppendixModalOpen(false)}>关闭</Button>
+        </Space>}>
+        {appendixPending.length > 0 && (
+          <>
+            <Alert type="warning" showIcon style={{ marginBottom: 10 }}
+              message={<span style={{ fontSize: 12 }}>
+                以下文件的 PT 号在本批次对应<b>多个样本类型</b>（同一个人做了多份样本），
+                请指定这个文件属于哪一份：
+              </span>} />
+            <Table size="small" pagination={false} rowKey="index" dataSource={appendixPending}
+              style={{ marginBottom: 14 }}
+              columns={[
+                { title: "文件名", dataIndex: "file", ellipsis: true,
+                  render: (v: string) => <Tooltip title={v}><span style={{ fontSize: 12 }}>{v}</span></Tooltip> },
+                { title: "PT", width: 100, render: (_: any, r: any) => <span style={{ fontSize: 12 }}>{r.pt}{r.label}</span> },
+                { title: "指定样本类型", width: 330, render: (_: any, r: any) => (
+                    <Select size="small" style={{ width: "100%" }} placeholder="请选择"
+                      value={appendixPick[String(r.index)] || undefined}
+                      onChange={(v) => setAppendixPick((prev) => ({ ...prev, [String(r.index)]: v }))}
+                      options={(r.candidates || []).map((c: any) => ({
+                        value: c.pair_id,
+                        label: `${c.father_sample_type || "未标注类型"}${c.father_sample_id ? "（" + c.father_sample_id + "）" : ""}${c.has_appendix ? " · 已传过" : ""}${c.result ? " · " + c.result : ""}`,
+                      }))} />
+                  ) },
+              ]} />
+          </>
+        )}
+        {appendixErrors.length > 0 && (
+          <>
+            <Alert type="error" showIcon style={{ marginBottom: 10 }}
+              message={<span style={{ fontSize: 12 }}>以下文件没匹配上，请检查文件名是否含 PT 号、HA/HB 后缀是否与配对一致：</span>} />
+            <Table size="small" pagination={false} rowKey="file" dataSource={appendixErrors}
+              columns={[
+                { title: "文件名", dataIndex: "file", ellipsis: true },
+                { title: "原因", dataIndex: "reason", width: 340 },
+              ]} />
+          </>
+        )}
       </Modal>
 
       {/* Import Result Modal */}
