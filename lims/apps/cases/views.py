@@ -4726,11 +4726,19 @@ class NipptBioinfoViewSet(NipptBatchDeleteMixin, viewsets.ModelViewSet):
         batch_internal = sum(1 for c in cases_in_batch.values() if c["mother"] and c["fathers"])
         total_pairs = sum(len(c["fathers"]) for c in cases_in_batch.values() if c["mother"])
         all_hs = NipptHybSeqBatch.objects.filter(status="COMPLETED").exclude(id__in=used_hs_ids).order_by("-created_at")[:20]
+
+        def _chip(hb):
+            """Chip 号存在 hyb_seq_data["chip_number"]（与生信列表 hybseq_chip 同源）。"""
+            return str((hb.hyb_seq_data or {}).get("chip_number") or "").strip()
+
         return Response({
             "available": True,
-            "primary_batch": {"id": str(latest_hs.id), "batch_number": latest_hs.batch_number, "created_at": latest_hs.created_at, "sample_count": hs_samples.count()},
+            "primary_batch": {"id": str(latest_hs.id), "batch_number": latest_hs.batch_number,
+                              "chip_number": _chip(latest_hs),
+                              "created_at": latest_hs.created_at, "sample_count": hs_samples.count()},
             "pairing_summary": {"batch_internal_cases": batch_internal, "batch_internal_pairs": total_pairs},
-            "all_hybseq_batches": [{"id": str(hb.id), "batch_number": hb.batch_number} for hb in all_hs],
+            "all_hybseq_batches": [{"id": str(hb.id), "batch_number": hb.batch_number,
+                                    "chip_number": _chip(hb)} for hb in all_hs],
         })
 
     @action(detail=True, methods=["post"])

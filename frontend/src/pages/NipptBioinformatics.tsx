@@ -758,10 +758,19 @@ const [reviewers, setReviewers] = useState<Record<string,string>>({});
       {/* Create Modal */}
       <Modal title="New Bioinformatics Batch" open={createModalOpen} onOk={handleCreate} onCancel={() => setCreateModalOpen(false)} okText="Create" confirmLoading={pendingLoading}>
         {pendingLoading ? <Text type="secondary">Loading...</Text> : pendingInfo?.available ? (<>
-          <Text strong>Primary HybSeq Batch: </Text><Tag color="blue">{pendingInfo.primary_batch.batch_number}</Tag><Text type="secondary"> ({pendingInfo.primary_batch.sample_count} samples)</Text><br /><br />
+          <Text strong>Primary HybSeq Batch: </Text><Tag color="blue">{pendingInfo.primary_batch.batch_number}</Tag>
+          {pendingInfo.primary_batch.chip_number
+            ? <Tag color="cyan" style={{ marginLeft: 4 }}>Chip {pendingInfo.primary_batch.chip_number}</Tag>
+            : <Tag style={{ marginLeft: 4 }} color="default">Chip -</Tag>}
+          <Text type="secondary"> ({pendingInfo.primary_batch.sample_count} samples)</Text><br /><br />
           <Text>In-batch: {pendingInfo.pairing_summary.batch_internal_pairs} pairs ({pendingInfo.pairing_summary.batch_internal_cases} cases)</Text><br /><br />
           <Text strong>Or select another:</Text>
-          <Select style={{ width: "100%", marginTop: 8 }} value={selectedHsBatch} onChange={setSelectedHsBatch} options={(pendingInfo.all_hybseq_batches || []).map((b: any) => ({ label: b.batch_number, value: b.id }))} /></>) : <Alert type="warning" message="No completed HybSeq batches." />}
+          <Select style={{ width: "100%", marginTop: 8 }} value={selectedHsBatch} onChange={setSelectedHsBatch}
+            options={(pendingInfo.all_hybseq_batches || []).map((b: any) => ({
+              // 2026-11-30：批次号后面带上 Chip 编号，便于核对上机芯片
+              label: b.chip_number ? `${b.batch_number} · Chip ${b.chip_number}` : `${b.batch_number} · Chip -`,
+              value: b.id,
+            }))} /></>) : <Alert type="warning" message="No completed HybSeq batches." />}
       </Modal>
 
       {/* 附表未匹配清单 */}
