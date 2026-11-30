@@ -1,5 +1,6 @@
 """Case views."""
 import logging
+import math
 
 from django.db import transaction
 from django.http import HttpResponse
@@ -4634,6 +4635,18 @@ def nippt_parse_metric_number(raw):
     if t.endswith("%"):
         return float(t[:-1]) / 100.0
     return float(t)
+def nippt_metric_is_finite(v):
+    """指标值是否为有限数（挡 inf / nan）。
+
+    2026-11-30：低层数样本的 Het 由管线算出 inf，上传后入库，
+    导致该批次详情接口 JSON 渲染报「Out of range float values are not JSON compliant: inf」→ 整页 load fail。
+    """
+    try:
+        return math.isfinite(float(v))
+    except (TypeError, ValueError):
+        return False
+
+
 # cpi 不再由文件/页面提供，一律由 result 自动派生：支持=10000 / 不支持=0.0001 / 临界与无结果=空
 NIPPT_CPI_BY_RESULT = {"INCLUSION": 10000.0, "EXCLUSION": 0.0001, "INCONCLUSIVE": None, "": None}
 
@@ -4787,7 +4800,8 @@ class NipptBioinfoViewSet(NipptBatchDeleteMixin, viewsets.ModelViewSet):
                 updates["qc_flag"] = pd.get("qc_flag") or ""
             for f in METRIC_FIELDS:
                 if f in pd and pd[f] is not None:
-                    updates[f] = pd[f]
+                    # 2026-11-30：前端可能传 'inf'/'NaN'/Infinity → 统一存 None，避免整页 JSON 500
+                    updates[f] = pd[f] if nippt_metric_is_finite(pd[f]) else None
             NipptBioinfoPair.objects.filter(id=pair_id, batch=batch).update(**updates)
         # ── 未配对样本的指标保存（前端 editingSamples → samples 数组）──
         # 修复：此前只处理 pairs，samples 被静默丢弃 → 未配对样本指标填完刷新就没了
@@ -4812,7 +4826,7 @@ class NipptBioinfoViewSet(NipptBatchDeleteMixin, viewsets.ModelViewSet):
             supd = {"processed_at": timezone.now()}
             for f in SAMPLE_METRIC_FIELDS:
                 if f in sd2 and sd2[f] is not None:
-                    supd[f] = sd2[f]
+                    supd[f] = sd2[f] if nippt_metric_is_finite(sd2[f]) else None
             if "qc_flag" in sd2:
                 supd["qc_flag"] = sd2.get("qc_flag") or ""
             samples_updated += NipptBioinfoSample.objects.filter(id=sid, batch=batch).update(**supd)
@@ -6110,6 +6124,10 @@ class NipptBioinfoViewSet(NipptBatchDeleteMixin, viewsets.ModelViewSet):
                         errors.append(f"行 {i}: invalid {f} '{val_s}'")
                         bad = True
                         break
+                    if not math.isfinite(v):
+                        # 2026-11-30：inf / nan 视为「无法计算」，留空并提示，绝不入库
+                        warnings.append(f"行 {i}: {f}='{val_s}' 不是有限数值（inf/nan）→ 已留空")
+                        continue
                     upd[f if pair is not None else f.split("_", 1)[1]] = v
             if bad:
                 continue

@@ -172,7 +172,8 @@ REST_FRAMEWORK = {
     "PAGE_SIZE": 50,
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
     "DEFAULT_RENDERER_CLASSES": [
-        "rest_framework.renderers.JSONRenderer",
+        # 2026-11-30：inf/nan → null（曾因一个 father_het_ratio=inf 让整个生信批次详情 500）
+        "lims.core.renderers.SafeJSONRenderer",
     ],
     "EXCEPTION_HANDLER": "lims.core.exceptions.lims_exception_handler",
     "DEFAULT_THROTTLE_CLASSES": [
