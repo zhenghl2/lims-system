@@ -12,6 +12,7 @@ import {
   ReloadOutlined, NumberOutlined,
 } from "@ant-design/icons";
 import { casesApi } from "../api";
+import { useSourceOptions } from "../hooks/useSourceOptions";
 import dayjs from "dayjs";
 
 const { Text } = Typography;
@@ -228,6 +229,8 @@ export default function SampleReceiving() {
   const [tabCounts, setTabCounts] = useState({ pending: 0, received: 0, rejected: 0 });
   const [search, setSearch] = useState("");
   const [sourceFilter, setSourceFilter] = useState("");
+  // 2026-11-30：来源下拉改为动态（新登记的来源立刻可选）
+  const sourceOptions = useSourceOptions();
   const [latestPt, setLatestPt] = useState<{ pt: string; next: number | null; existing: number[] } | null>(null);
   const [ptWarnDismissed, setPtWarnDismissed] = useState<string[]>(() => loadPtWarnDismissed());
   const [regTypeFilter, setRegTypeFilter] = useState("");
@@ -1164,7 +1167,9 @@ export default function SampleReceiving() {
             style={{ width: 140 }}
             value={sourceFilter || undefined}
             onChange={(v) => setSourceFilter(v || "")}
-            options={["国内", "中国香港", "泰国", "巴西", "巴西万基", "越南", "韩国", "阿联酋", "北马其顿", "马来西亚", "CYJ印度", "CYJ澳洲", "CYJ秘鲁", "CYJ美国", "CYJ西班牙", "CYJ加纳", "CYJ马来西亚", "西班牙代理", "西班牙巴塞罗那经销商", "YLH西班牙bygens", "YLH西班牙LABGENETICS", "YLH墨西哥经销商", "YLH新加坡经销商"].map((v) => ({ value: v, label: v }))}
+            options={sourceOptions}
+            showSearch
+            optionFilterProp="label"
           />
         </Col>
         <Col>

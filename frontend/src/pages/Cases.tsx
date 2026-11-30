@@ -10,6 +10,7 @@ import { casesApi } from "../api";
 import { REPORT_VERSION_PRESETS, fetchReportVersions } from "../utils/reportVersions";
 
 import api from "../api/client";
+import { useSourceOptions } from "../hooks/useSourceOptions";
 import type { CaseDetail } from "../api/types";
 import { REJECTION_REASONS, SAMPLE_STATUS_DISPLAY } from "../api/types";
 
@@ -136,6 +137,8 @@ export default function Cases() {
     const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("");
   const [sourceFilter, setSourceFilter] = useState<string>("");
+  // 2026-11-30：来源下拉改为动态（新登记的来源立刻可选）
+  const sourceOptions = useSourceOptions();
   const [dateRange, setDateRange] = useState<[any, any] | null>(null);
   const [dateType, setDateType] = useState<string>("created");
   const [data, setData] = useState<any[]>([]);
@@ -581,33 +584,12 @@ export default function Cases() {
           placeholder="全部来源"
           value={sourceFilter || undefined}
           onChange={(v) => { setSourceFilter(v || ""); setPage(1); }}
-          style={{ width: 110 }}
+          style={{ width: 170 }}
           allowClear
-        >
-          <Select.Option value="国内">国内</Select.Option>
-          <Select.Option value="中国香港">中国香港</Select.Option>
-          <Select.Option value="泰国">泰国</Select.Option>
-          <Select.Option value="巴西">巴西</Select.Option>
-          <Select.Option value="巴西万基">巴西万基</Select.Option>
-          <Select.Option value="越南">越南</Select.Option>
-          <Select.Option value="韩国">韩国</Select.Option>
-          <Select.Option value="阿联酋">阿联酋</Select.Option>
-          <Select.Option value="北马其顿">北马其顿</Select.Option>
-          <Select.Option value="马来西亚">马来西亚</Select.Option>
-          <Select.Option value="CYJ印度">CYJ印度</Select.Option>
-          <Select.Option value="CYJ澳洲">CYJ澳洲</Select.Option>
-          <Select.Option value="CYJ秘鲁">CYJ秘鲁</Select.Option>
-          <Select.Option value="CYJ美国">CYJ美国</Select.Option>
-          <Select.Option value="CYJ西班牙">CYJ西班牙</Select.Option>
-          <Select.Option value="CYJ加纳">CYJ加纳</Select.Option>
-          <Select.Option value="CYJ马来西亚">CYJ马来西亚</Select.Option>
-          <Select.Option value="西班牙代理">西班牙代理</Select.Option>
-          <Select.Option value="西班牙巴塞罗那经销商">西班牙巴塞罗那经销商</Select.Option>
-          <Select.Option value="YLH西班牙bygens">YLH西班牙bygens</Select.Option>
-          <Select.Option value="YLH西班牙LABGENETICS">YLH西班牙LABGENETICS</Select.Option>
-          <Select.Option value="YLH墨西哥经销商">YLH墨西哥经销商</Select.Option>
-          <Select.Option value="YLH新加坡经销商">YLH新加坡经销商</Select.Option>
-        </Select>
+          showSearch
+          optionFilterProp="label"
+          options={sourceOptions}
+        />
         <Select
           placeholder="全部状态"
           value={statusFilter || undefined}

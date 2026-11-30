@@ -214,7 +214,9 @@ class CaseViewSet(viewsets.ModelViewSet):
         # Source/applicant filter
         applicant = self.request.query_params.get("applicant", "").strip()
         if applicant:
-            qs = qs.filter(case_samples__sample__sample_source__icontains=applicant).distinct()
+            # 2026-11-30：来源筛选是下拉精确值 → 精确匹配。
+            # 原来 icontains 会让「美国」同时命中「CYJ美国」、「巴西」命中「巴西万基」。
+            qs = qs.filter(case_samples__sample__sample_source=applicant).distinct()
         # Date range filter
         date_after = self.request.query_params.get("created_after", "").strip()
         if date_after:
@@ -1863,6 +1865,32 @@ class CaseViewSet(viewsets.ModelViewSet):
             )
         
         return Response(CaseSampleSerializer(new_cs).data, status=201)
+
+    @action(detail=False, methods=["get"], url_path="source-options")
+    def source_options(self, request):
+        """来源筛选选项（2026-11-30）：直接取 Sample.sample_source 的实际值。
+
+        原因：案例管理 / 样本签收的来源下拉是前端硬编码，登记时新填的来源筛不到
+        （库里已有 31 种，固定列表漏了 10 种）。
+        返回按样本数倒序：[{value, count}]，站点隔离与列表接口一致。
+        """
+        from django.db.models import Count, Q as _Q
+        from lims.apps.samples.models import Sample
+
+        qs = (Sample.objects
+              .exclude(sample_source="").exclude(sample_source__isnull=True)
+              .values("sample_source").annotate(count=Count("id"))
+              .order_by("-count", "sample_source"))
+        site_id = getattr(request.user, "site_id", None)
+        if site_id:
+            qs = qs.filter(_Q(site_id=site_id) | _Q(site_id__isnull=True))
+
+        rows = []
+        for r in qs:
+            v = (r["sample_source"] or "").strip()
+            if v:
+                rows.append({"value": v, "count": r["count"]})
+        return Response({"results": rows, "total": len(rows)})
 
     @action(detail=True, methods=["get"])
     def audit_logs(self, request, pk=None):
