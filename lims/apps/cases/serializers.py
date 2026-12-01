@@ -781,6 +781,17 @@ class SupplementSerializer(serializers.Serializer):
                 cs_obj.resample_number = batch_first.resample_number
                 cs_obj.save(update_fields=["test_sample_id", "resample_of", "resample_number"])
             css.append(cs_obj)
+
+        # 新增疑父后：把仍在登记阶段的疑父后缀重排为 HA/HB/HC
+        # 已有男性若已签收或已进后续实验 -> 保持原编号不动（用户 2026-12-01）
+        if role == "ALLEGED_FATHER":
+            try:
+                case.reassign_father_suffixes()
+            except Exception:
+                # 重排失败不应阻断补样主流程
+                import logging
+                logging.getLogger(__name__).exception("reassign_father_suffixes failed")
+
         # 备注同步案例级 Case.notes（签收页"登记备注"列与案例管理共用）
         if notes:
             case.notes = (case.notes + "\n" if case.notes else "") + f"[补充样本] {notes}"

@@ -287,6 +287,55 @@ class Case(models.Model):
             case_sample.save(update_fields=["test_sample_id", "resample_of", "resample_number"])
         return candidate
 
+    def reassign_father_suffixes(self, save=True):
+        """疑父 PT 后缀重排为 HA/HB/HC…（用户 2026-12-01 规则）。
+
+        背景：generate_test_sample_id 里「只有 1 个疑父 -> H」，而补样是逐个落库，
+        第 1 个样本在处理瞬间永远被算成单疑父 -> 拿到 H；后续补第 2 个时不会
+        回头改前面的，最终得到 H + HB（跳过 HA）。
+
+        本方法在「新增疑父之后」统一重排：
+          - 已签收（received_at 非空）或 已进实验（workflow_stage != REGISTERED）
+            的样本 **保持原编号不动**（用户明确要求，避免影响已流转/已打标签的样本）
+          - 其余仍在登记阶段的，按 created_at 顺序重排为 HA / HB / HC / …
+          - 重采/重做样本（resample_number / redo_number 有值）不参与重排
+
+        返回 [(旧号, 新号, 姓名), ...]，便于日志/审计。
+        """
+        fathers = list(
+            self.case_samples.filter(role="ALLEGED_FATHER", is_active=True)
+            .select_related("sample")
+            .order_by("created_at")
+        )
+        names = []
+        for f in fathers:
+            n = (f.sample.patient_name or "").strip()
+            if n not in names:
+                names.append(n)
+        if len(names) < 2:
+            return []  # 只有 1 个疑父 -> 保持 H
+
+        changed = []
+        for f in fathers:
+            if f.received_at is not None:
+                continue                      # 已签收，不动
+            if (f.workflow_stage or "REGISTERED") != "REGISTERED":
+                continue                      # 已进实验，不动
+            if f.resample_number or f.redo_count:
+                continue                      # 重采/重做，不参与
+            n = (f.sample.patient_name or "").strip()
+            if n not in names:
+                continue
+            idx = names.index(n)
+            new_pt = f"{self.pt_number}H{chr(65 + idx)}"
+            if f.test_sample_id != new_pt:
+                old = f.test_sample_id
+                f.test_sample_id = new_pt
+                if save:
+                    f.save(update_fields=["test_sample_id"])
+                changed.append((old, new_pt, n))
+        return changed
+
     @property
     def mother_sample(self):
         return self.case_samples.filter(role=CaseSample.Role.MOTHER).first()
