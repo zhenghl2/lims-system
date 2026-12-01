@@ -1755,6 +1755,55 @@ class CaseViewSet(viewsets.ModelViewSet):
                   entity_repr=case.case_number)
         return Response(CaseSampleSerializer(new_cs).data, status=status.HTTP_201_CREATED)
 
+    @action(detail=True, methods=["post"], url_path="supplement-batch")
+    def supplement_batch(self, request, pk=None):
+        """批量补充样本（2026-12-01）：一次提交多个人（孕妇 + 多个疑父）。
+
+        与 supplement 的区别：多次 append 在一个事务里，任一份失败整批回滚，
+        不会出现「补了 2 个成功、第 3 个报错」的半截状态。
+        """
+        from django.db import transaction as _tx
+
+        case = self.get_object()
+        items = request.data.get("items")
+        if not isinstance(items, list) or not items:
+            raise ValidationError("items 不能为空（至少要有一份补样）")
+        if len(items) > 20:
+            raise ValidationError("一次最多补 20 份")
+        if len([x for x in items if (x.get("role") or "") == "MOTHER"]) > 1:
+            raise ValidationError("一次只能补 1 份孕妇样本（其余为疑父）")
+
+        _LABELS = {"role": "补样对象", "patient_name": "姓名", "sample_types": "样本类型",
+                   "arrival_date": "到样日期", "is_backup": "用途"}
+        created = []
+        with _tx.atomic():
+            for idx, item in enumerate(items):
+                ser = SupplementSerializer(data=item, context={"case": case, "request": request})
+                if not ser.is_valid():
+                    _MSG = {"This field may not be blank.": "不能为空",
+                            "This field is required.": "必填",
+                            "Not a valid choice.": "取值不合法"}
+                    msgs = []
+                    for f, errs in ser.errors.items():
+                        _txt = "；".join(_MSG.get(str(e), str(e)) for e in errs)
+                        msgs.append("%s：%s" % (_LABELS.get(f, f), _txt))
+                    raise ValidationError("第 %d 份：%s" % (idx + 1, "，".join(msgs)))
+                created.append(ser.save())
+            try:
+                log_audit(request, "SUPPLEMENT", case,
+                          changes={"count": {"old": "", "new": str(len(created))},
+                                   "samples": {"old": "", "new": "；".join(
+                                       "%s %s" % (c.test_sample_id or c.sample_id,
+                                                  (c.sample.patient_name or "")) for c in created)}},
+                          entity_type="case", entity_repr=case.case_number)
+            except Exception:          # noqa: BLE001
+                pass
+
+        return Response({"count": len(created),
+                         "created": CaseSampleSerializer(created, many=True,
+                                                         context={"request": request}).data},
+                        status=status.HTTP_201_CREATED)
+
     @action(detail=True, methods=["post"])
     def redo(self, request, pk=None):
         """重做：创建新 CaseSample (T后缀) + 管道记录，进入目标模块 pending 列表."""

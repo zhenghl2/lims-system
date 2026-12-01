@@ -219,6 +219,8 @@ export const casesApi = {
     api.get("/cases/stats/", { params }),
   generateToken: (id: string) => api.post(`/cases/${id}/generate_token/`),
   supplement: (id: string, data: { role: string; patient_name: string; sample_source?: string; arrival_date?: string; external_id?: string; ethnicity?: string; relationship_to_mother?: string }) => api.post(`/cases/${id}/supplement/`, data),
+  // 2026-12-01：一次补多份（多个人），事务内全成功或全回滚
+  supplementBatch: (id: string, items: any[]) => api.post(`/cases/${id}/supplement-batch/`, { items }),
   deleteCase: (id: string) => api.post(`/cases/${id}/delete_case/`),
   deleteSample: (id: string, data: DeleteSamplePayload) =>
     api.post(`/cases/${id}/delete_sample/`, data),

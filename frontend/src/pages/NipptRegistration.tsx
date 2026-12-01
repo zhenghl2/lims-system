@@ -578,20 +578,26 @@ export default function NipptRegistration() {
         message.success(`Case ${res.data.case_number} created`);
       } else if (regType === "SUPPLEMENT" && selectedCase) {
         // ── 女性已有 / 男性同名 → 可能是重采误登记，弹窗确认（用户 2026-10-13）──
-        const suppRole = values.supp_role;
-        const suppName = (values.supp_name || "").trim();
+        // ── 补充样本（2026-12-01：支持一次补多份 / 多个人）──
+        const rows: any[] = (values.supp_rows || []).filter((r: any) => (r?.name || "").trim() || (r?.types || []).length);
+        if (!rows.length) { message.error("请至少填写一份补样"); return; }
         const existSamples = ((selectedCase as any).case_samples || []).filter(
           (x: any) => x.is_active !== false
         );
-        const hit = suppRole === "MOTHER"
-          ? existSamples.find((x: any) => x.role === "MOTHER")
-          : (suppName
-              ? existSamples.find((x: any) => x.role !== "MOTHER"
-                  && (x.patient_name || "").trim() === suppName)
-              : undefined);
+        // 逐份检测「案例里已有同名/已有女性」→ 可能是重采误登记
+        const dupRows: { idx: number; label: string; hit: any }[] = [];
+        rows.forEach((r: any, i: number) => {
+          const nm = (r?.name || "").trim();
+          const hit = r?.role === "MOTHER"
+            ? existSamples.find((x: any) => x.role === "MOTHER")
+            : (nm ? existSamples.find((x: any) => x.role !== "MOTHER" && (x.patient_name || "").trim() === nm) : undefined);
+          if (hit) dupRows.push({ idx: i, label: r?.role === "MOTHER" ? "孕妇" : `疑父 ${nm}`, hit });
+        });
         let resampleDone = false;
-        if (hit) {
-          const isMother = suppRole === "MOTHER";
+        if (rows.length === 1 && dupRows.length === 1) {
+          // 单份命中 → 保留原来的「按重采登记」二选一
+          const hit = dupRows[0].hit;
+          const isMother = rows[0].role === "MOTHER";
           const goResample = await new Promise<boolean>((resolve) => {
             Modal.confirm({
               title: "可能是重采误登记",
@@ -617,46 +623,77 @@ export default function NipptRegistration() {
           if (goResample) {
             const rr = await (casesApi as any).resample?.(selectedCase.id, {
               case_sample_id: hit.id,
-              patient_name: hit.patient_name || values.supp_name,
-              sample_source: values.supp_sample_type || ["BLOOD"],
-              arrival_date: values.supp_arrival_date
-                ? dayjs(values.supp_arrival_date).format("YYYY-MM-DD") : undefined,
-              notes: values.supp_notes || "",
-              gestational_age_weeks: isMother ? (values.supp_ga_weeks ?? null) : null,
-              gestational_age_days: isMother ? (values.supp_ga_days ?? null) : null,
+              patient_name: hit.patient_name || rows[0].name,
+              sample_source: rows[0].types || ["BLOOD"],
+              arrival_date: rows[0].arrival ? dayjs(rows[0].arrival).format("YYYY-MM-DD") : undefined,
+              notes: rows[0].notes || "",
+              gestational_age_weeks: isMother ? (rows[0].ga_weeks ?? null) : null,
+              gestational_age_days: isMother ? (rows[0].ga_days ?? null) : null,
             });
             message.success(`已按重采登记：${rr.data?.test_sample_id || ""}`);
             resampleDone = true;
           }
+        } else if (dupRows.length) {
+          // 多份时有重名 → 汇总一次确认（不做逐行弹窗）
+          const ok = await new Promise<boolean>((resolve) => {
+            Modal.confirm({
+              title: "有补样与案例里已有样本重名",
+              width: 560,
+              content: (
+                <div style={{ fontSize: 13, lineHeight: 1.9 }}>
+                  {dupRows.map((d) => (
+                    <div key={d.idx}>
+                      第 {d.idx + 1} 份 {d.label} —— 已有{" "}
+                      <Text strong>{d.hit.test_sample_id || "（待签收编号）"}</Text>
+                    </div>
+                  ))}
+                  <br />
+                  如果是同一个人重新取样，应走「重采」；确认这些都按 <b>补样</b> 提交吗？
+                </div>
+              ),
+              okText: "仍按补样提交",
+              cancelText: "取消",
+              onOk: () => resolve(true),
+              onCancel: () => resolve(false),
+            });
+          });
+          if (!ok) return;
         }
-        if (resampleDone) {
-          // 已按重采处理，跳过补样提交；后续统一走表单清理
-        } else {
-        // 补充样本：极简表单一键提交
-        const _docs = (values.supp_docs || {}) as any;
-        const _typeDocs: Record<string, { id_card: string; tube_no: string }> = {};
-        ((values.supp_sample_type || ["BLOOD"]) as string[]).forEach((t: string) => {
-          const d = _docs[t] || {};
-          const idc = String(d.id_card || "").trim();
-          const tube = String(d.tube_no || "").trim();
-          if (idc || tube) _typeDocs[t] = { id_card: idc, tube_no: tube };
-        });
-        await (casesApi as any).supplement?.(selectedCase.id, {
-          role: values.supp_role,
-          patient_name: values.supp_name,
-          sample_types: values.supp_sample_type || ["BLOOD"],
-          type_docs: _typeDocs,
-          arrival_date: values.supp_arrival_date
-            ? dayjs(values.supp_arrival_date).format("YYYY-MM-DD") : undefined,
-          notes: values.supp_notes || "",
-          is_backup: values.supp_purpose === "BACKUP",
-          gestational_age_weeks: values.supp_ga_weeks ?? null,
-          gestational_age_days: values.supp_ga_days ?? null,
-          multiple_gestation: values.supp_mg === "KEEP" ? null
-            : values.supp_mg === "TRUE" ? true
-            : values.supp_mg === "FALSE" ? false : null,
-        });
-        message.success(`补充样本成功`);
+
+        if (!resampleDone) {
+          const items = rows.map((r: any) => {
+            const docs = (r?.docs || {}) as any;
+            const typeDocs: Record<string, { id_card: string; tube_no: string }> = {};
+            ((r?.types || ["BLOOD"]) as string[]).forEach((t: string) => {
+              const d = docs[t] || {};
+              const idc = String(d.id_card || "").trim();
+              const tube = String(d.tube_no || "").trim();
+              if (idc || tube) typeDocs[t] = { id_card: idc, tube_no: tube };
+            });
+            return {
+              role: r.role,
+              patient_name: (r.name || "").trim(),
+              sample_types: r.types || ["BLOOD"],
+              type_docs: typeDocs,
+              arrival_date: r.arrival ? dayjs(r.arrival).format("YYYY-MM-DD") : undefined,
+              notes: r.notes || "",
+              is_backup: r.purpose === "BACKUP",
+              gestational_age_weeks: r.role === "MOTHER" ? (r.ga_weeks ?? null) : null,
+              gestational_age_days: r.role === "MOTHER" ? (r.ga_days ?? null) : null,
+              multiple_gestation: r.role === "MOTHER"
+                ? (r.mg === "KEEP" ? null : r.mg === "TRUE" ? true : r.mg === "FALSE" ? false : null)
+                : null,
+            };
+          });
+          if (items.length === 1) {
+            await (casesApi as any).supplement?.(selectedCase.id, items[0]);
+            message.success("补充样本成功");
+          } else {
+            const rb = await (casesApi as any).supplementBatch?.(selectedCase.id, items);
+            const n = rb?.data?.count ?? items.length;
+            const ids = (rb?.data?.created || []).map((x: any) => x.test_sample_id).filter(Boolean).join("、");
+            message.success(`已补 ${n} 份${ids ? "：" + ids : ""}`);
+          }
         }
       } else if (regType === "RESAMPLE" && selectedCase && resampleTarget) {
         // 重采样本：新填值 + 到样日期
@@ -1223,7 +1260,8 @@ export default function NipptRegistration() {
       {/* === 补充样本：极简表单 === */}
       {regType === "SUPPLEMENT" && selectedCase && (
         <Card size="small">
-          <Form form={form} layout="vertical" size="small">
+          <Form form={form} layout="vertical" size="small"
+            initialValues={{ supp_rows: [{ role: "ALLEGED_FATHER", types: ["BLOOD"], purpose: "NORMAL" }] }}>
             <div style={{ marginBottom: 12 }}>
               <Tag color="blue">PT: {selectedCase.pt_number}</Tag>
               <Tag>{selectedCase.case_number}</Tag>
@@ -1265,125 +1303,156 @@ export default function NipptRegistration() {
               ] as any}
             />
 
-            <Row gutter={12}>
-              <Col xs={24} sm={6}>
-                <Form.Item name="supp_arrival_date" label="到样日期" style={{ marginBottom: 8 }}>
-                  <DatePicker style={{ width: "100%" }} />
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={6}>
-                <Form.Item name="supp_purpose" label="用途" initialValue="NORMAL" style={{ marginBottom: 8 }}>
-                  <Select options={[
-                    { value: "NORMAL", label: "补样（正常实验）" },
-                    { value: "BACKUP", label: "备用样本（先挂起）" },
-                  ]} />
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={6}>
-                <Form.Item name="supp_purpose" label="用途" initialValue="NORMAL" style={{ marginBottom: 8 }}>
-                  <Select options={[
-                    { value: "NORMAL", label: "补样（正常实验）" },
-                    { value: "BACKUP", label: "备用样本（先挂起）" },
-                  ]} />
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={6}>
-                <Form.Item name="supp_role" label="补样对象" rules={[{ required: true }]} initialValue="ALLEGED_FATHER">
-                  <Select options={[
-                    { value: "MOTHER", label: "孕妇" },
-                    { value: "ALLEGED_FATHER", label: "疑父" },
-                  ]} />
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={6}>
-                <Form.Item name="supp_name" label="姓名" rules={[{ required: true }]}>
-                  <Input placeholder="姓名" />
-                </Form.Item>
-              </Col>
-              <Col xs={24} sm={6}>
-                <Form.Item name="supp_sample_type" label="样本类型" initialValue={["BLOOD"]} style={{ marginBottom: 8 }}>
-                  <Select mode="multiple" options={SAMPLE_TYPE_OPTIONS}
-                    placeholder="选择样本类型" maxTagCount={5} />
-                </Form.Item>
-              </Col>
-            </Row>
-
-            {/* 2026-11-09（巴西报告需要）：按样本类型分别登记 证件号(RG) / 管号(ID do tubo)，选填 */}
-            <Form.Item noStyle shouldUpdate={(p, c) => p.supp_sample_type !== c.supp_sample_type}>
-              {({ getFieldValue }) => {
-                const types: string[] = getFieldValue("supp_sample_type") || [];
-                if (!types.length) return null;
-                return (
-                  <div style={{ marginBottom: 8, padding: "6px 8px", background: "#fafafa", borderRadius: 6 }}>
-                    {types.map((t: string) => {
-                      const lb = (SAMPLE_TYPE_OPTIONS.find((o: any) => o.value === t) || {}).label || t;
-                      return (
-                        <Row gutter={8} key={t} align="middle" style={{ marginBottom: 6 }}>
-                          <Col xs={24} sm={4}>
-                            <Tag color="blue" style={{ margin: 0 }}>{lb}</Tag>
-                          </Col>
-                          <Col xs={12} sm={10}>
-                            <Form.Item name={["supp_docs", t, "id_card"]} noStyle>
-                              <Input size="small" placeholder="证件号（RG）" allowClear />
-                            </Form.Item>
-                          </Col>
-                          <Col xs={12} sm={10}>
-                            <Form.Item name={["supp_docs", t, "tube_no"]} noStyle>
-                              <Input size="small" placeholder="管号（ID do tubo）" allowClear />
-                            </Form.Item>
-                          </Col>
-                        </Row>
-                      );
-                    })}
-                    <Text type="secondary" style={{ fontSize: 11 }}>选填；巴西报告会用到这两项</Text>
-                  </div>
-                );
-              }}
-            </Form.Item>
-
-            {/* 孕妇补样：孕周/单双胎（更新 Case 原值，空=不更新） */}
-            <Form.Item noStyle shouldUpdate={(prev, cur) => prev.supp_role !== cur.supp_role}>
-              {({ getFieldValue }) =>
-                getFieldValue("supp_role") === "MOTHER" ? (
-                  <Row gutter={12}>
-                    <Col xs={24} sm={6}>
-                      <Form.Item label="孕周（更新，空=不改）" style={{ marginBottom: 8 }}>
-                        <Space>
-                          <Form.Item name="supp_ga_weeks" noStyle>
-                            <InputNumber size="small" min={0} max={45} placeholder="周" style={{ width: 60 }} />
+            {/* 2026-12-01：一次可补多份（多行）。每行一个人；同一人的多个类型在同一行多选 */}
+            <Form.List name="supp_rows">
+              {(fields, { add, remove }) => (
+                <>
+                  {fields.map((field, idx) => (
+                    <Card key={field.key} size="small" style={{ marginBottom: 10, background: "#fafbfc" }}
+                      styles={{ body: { padding: "10px 12px" } }}
+                      title={<Space size={8}>
+                        <Tag color={idx === 0 ? "blue" : "default"} style={{ margin: 0 }}>第 {idx + 1} 份</Tag>
+                        <Text type="secondary" style={{ fontSize: 12 }}>
+                          一个人一行；同一人的多个样本类型在这一行里多选
+                        </Text>
+                      </Space>}
+                      extra={fields.length > 1
+                        ? <Button size="small" type="text" danger onClick={() => remove(field.name)}>删除这份</Button>
+                        : null}>
+                      <Row gutter={12}>
+                        <Col xs={24} sm={4}>
+                          <Form.Item {...field} name={[field.name, "role"]} label="补样对象"
+                            rules={[{ required: true }]} style={{ marginBottom: 8 }}>
+                            <Select options={[
+                              { value: "MOTHER", label: "孕妇" },
+                              { value: "ALLEGED_FATHER", label: "疑父" },
+                            ]} />
                           </Form.Item>
-                          <Text>周</Text>
-                          <Form.Item name="supp_ga_days" noStyle>
-                            <InputNumber size="small" min={0} max={6} placeholder="天" style={{ width: 60 }} />
+                        </Col>
+                        <Col xs={24} sm={5}>
+                          <Form.Item {...field} name={[field.name, "name"]} label="姓名"
+                            rules={[{ required: true, message: "请填姓名" }]} style={{ marginBottom: 8 }}>
+                            <Input placeholder="姓名" />
                           </Form.Item>
-                          <Text>天</Text>
-                        </Space>
-                      </Form.Item>
-                    </Col>
-                    <Col xs={24} sm={6}>
-                      <Form.Item name="supp_mg" label="单双胎（更新）" initialValue="KEEP" style={{ marginBottom: 8 }}>
-                        <Select size="small" options={[
-                          { value: "KEEP", label: "不更新" },
-                          { value: "NULL", label: "客户未填" },
-                          { value: "FALSE", label: "单胎" },
-                          { value: "TRUE", label: "双胎" },
-                        ]} />
-                      </Form.Item>
-                    </Col>
-                  </Row>
-                ) : null
-              }
-            </Form.Item>
+                        </Col>
+                        <Col xs={24} sm={7}>
+                          <Form.Item {...field} name={[field.name, "types"]} label="样本类型"
+                            initialValue={["BLOOD"]} rules={[{ required: true, message: "请选样本类型" }]}
+                            style={{ marginBottom: 8 }}>
+                            <Select mode="multiple" options={SAMPLE_TYPE_OPTIONS}
+                              placeholder="选择样本类型" maxTagCount={5} />
+                          </Form.Item>
+                        </Col>
+                        <Col xs={24} sm={4}>
+                          <Form.Item {...field} name={[field.name, "arrival"]} label="到样日期" style={{ marginBottom: 8 }}>
+                            <DatePicker style={{ width: "100%" }} />
+                          </Form.Item>
+                        </Col>
+                        <Col xs={24} sm={4}>
+                          <Form.Item {...field} name={[field.name, "purpose"]} label="用途"
+                            initialValue="NORMAL" style={{ marginBottom: 8 }}>
+                            <Select options={[
+                              { value: "NORMAL", label: "补样" },
+                              { value: "BACKUP", label: "备用" },
+                            ]} />
+                          </Form.Item>
+                        </Col>
+                      </Row>
 
-            <Form.Item name="supp_notes" label="备注" style={{ marginBottom: 8 }}>
-              <Input.TextArea rows={2} placeholder="备注（样本管理与样本签收可见）" />
-            </Form.Item>
+                      {/* 证件号 / 管号：按本行选中的类型逐个填（选填，巴西报告会用到） */}
+                      <Form.Item noStyle shouldUpdate>
+                        {({ getFieldValue }) => {
+                          const types: string[] = getFieldValue(["supp_rows", field.name, "types"]) || [];
+                          if (!types.length) return null;
+                          return (
+                            <div style={{ marginBottom: 8, padding: "6px 8px", background: "#fff", borderRadius: 6, border: "1px solid #f0f0f0" }}>
+                              {types.map((t: string) => {
+                                const lb = (SAMPLE_TYPE_OPTIONS.find((o: any) => o.value === t) || {}).label || t;
+                                return (
+                                  <Row gutter={8} key={t} align="middle" style={{ marginBottom: 6 }}>
+                                    <Col xs={24} sm={4}>
+                                      <Tag color="blue" style={{ margin: 0 }}>{lb}</Tag>
+                                    </Col>
+                                    <Col xs={12} sm={10}>
+                                      <Form.Item name={[field.name, "docs", t, "id_card"]} noStyle>
+                                        <Input size="small" placeholder="证件号（RG）" allowClear />
+                                      </Form.Item>
+                                    </Col>
+                                    <Col xs={12} sm={10}>
+                                      <Form.Item name={[field.name, "docs", t, "tube_no"]} noStyle>
+                                        <Input size="small" placeholder="管号（ID do tubo）" allowClear />
+                                      </Form.Item>
+                                    </Col>
+                                  </Row>
+                                );
+                              })}
+                              <Text type="secondary" style={{ fontSize: 11 }}>选填</Text>
+                            </div>
+                          );
+                        }}
+                      </Form.Item>
 
-            <div style={{ display: "flex", gap: 12, marginTop: 12 }}>
-              <Button type="primary" icon={<PlusOutlined />} loading={loading}
-                onClick={handleSubmit} size="large">
-                补充样本
-              </Button>
+                      {/* 孕妇行：孕周/单双胎（更新案例原值，空=不更新） */}
+                      <Form.Item noStyle shouldUpdate>
+                        {({ getFieldValue }) =>
+                          getFieldValue(["supp_rows", field.name, "role"]) === "MOTHER" ? (
+                            <Row gutter={12}>
+                              <Col xs={24} sm={6}>
+                                <Form.Item label="孕周（更新，空=不改）" style={{ marginBottom: 8 }}>
+                                  <Space>
+                                    <Form.Item name={[field.name, "ga_weeks"]} noStyle>
+                                      <InputNumber size="small" min={0} max={45} placeholder="周" style={{ width: 60 }} />
+                                    </Form.Item>
+                                    <Text>周</Text>
+                                    <Form.Item name={[field.name, "ga_days"]} noStyle>
+                                      <InputNumber size="small" min={0} max={6} placeholder="天" style={{ width: 60 }} />
+                                    </Form.Item>
+                                    <Text>天</Text>
+                                  </Space>
+                                </Form.Item>
+                              </Col>
+                              <Col xs={24} sm={6}>
+                                <Form.Item {...field} name={[field.name, "mg"]} label="单双胎（更新）"
+                                  initialValue="KEEP" style={{ marginBottom: 8 }}>
+                                  <Select size="small" options={[
+                                    { value: "KEEP", label: "不更新" },
+                                    { value: "NULL", label: "客户未填" },
+                                    { value: "FALSE", label: "单胎" },
+                                    { value: "TRUE", label: "双胎" },
+                                  ]} />
+                                </Form.Item>
+                              </Col>
+                            </Row>
+                          ) : null
+                        }
+                      </Form.Item>
+
+                      <Form.Item {...field} name={[field.name, "notes"]} label="备注" style={{ marginBottom: 0 }}>
+                        <Input placeholder="备注（样本管理与样本签收可见）" />
+                      </Form.Item>
+                    </Card>
+                  ))}
+                  <Button type="dashed" block icon={<PlusOutlined />} style={{ marginBottom: 12 }}
+                    onClick={() => add({ role: "ALLEGED_FATHER", types: ["BLOOD"], purpose: "NORMAL" })}>
+                    + 再补一份（可一次录入多个人）
+                  </Button>
+                </>
+              )}
+            </Form.List>
+
+            <div style={{ display: "flex", gap: 12, marginTop: 4 }}>
+              <Form.Item noStyle
+                shouldUpdate={(p: any, c: any) => (p.supp_rows || []).length !== (c.supp_rows || []).length}>
+                {({ getFieldValue }) => {
+                  const n = (getFieldValue("supp_rows") || []).length;
+                  return (
+                    <Button type="primary" icon={<PlusOutlined />} loading={loading}
+                      onClick={handleSubmit} size="large">
+                      {n > 1 ? `补充样本（${n} 份）` : "补充样本"}
+                    </Button>
+                  );
+                }}
+              </Form.Item>
             </div>
           </Form>
         </Card>
