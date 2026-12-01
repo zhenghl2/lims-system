@@ -48,6 +48,7 @@ const SOURCE_OPTIONS = [
   { value: "越南", label: "越南" },
   { value: "韩国", label: "韩国" },
   { value: "阿联酋", label: "阿联酋" },
+  { value: "美国", label: "美国" },
   { value: "北马其顿", label: "北马其顿" },
   { value: "马来西亚", label: "马来西亚" },
   { value: "CYJ印度", label: "CYJ印度" },
