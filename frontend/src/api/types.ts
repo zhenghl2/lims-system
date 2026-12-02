@@ -369,7 +369,9 @@ export interface CaseCreatePayload {
 }
 
 export interface DeleteSamplePayload {
-  sample_id: string;
+  sample_id?: string;
+  /** 2026-12-02：按 CaseSample 删除（优先） */
+  case_sample_id?: string;
 }
 
 export interface ConfirmReceiptPayload {

@@ -2407,47 +2407,128 @@ class CaseViewSet(viewsets.ModelViewSet):
         return Response(CaseSampleSerializer(cs).data, status=status.HTTP_201_CREATED)
 
 
-    @action(detail=True, methods=["post"])
+    @action(detail=True, methods=["post"], url_path="delete_sample")
     def delete_sample(self, request, pk=None):
-        """Delete a sample from a case. Only allowed in REGISTERED/RECEIVING status."""
+        """删除误登记的样本（2026-12-02 重写）。
+
+        用户口径：**签收后不能删除** —— 签收已有实物、照片、签收人，删了无法追溯。
+        允许条件（全部满足）：
+          · Sample.status == REGISTERED 且 workflow_stage ∈ (REGISTERED, "")
+          · 没有下游重采样本
+          · 任何表都没有指向它的数据（前处理/提取/建库/Pooling/测序/生信/流水/文件）
+        兼容参数：case_sample_id（新） / sample_id（旧，Sample UUID 或 CaseSample UUID）
+        删除前写 JSON 备份 + 审计 DELETE，删后重算案例状态。
+        """
+        import json as _json
+        import os as _os
+
+        from django.apps import apps as _apps
+        from lims.apps.audit.utils import log_audit
+
         case = self.get_object()
+        key = request.data.get("case_sample_id") or request.data.get("sample_id")
+        if not key:
+            raise ValidationError("case_sample_id（或 sample_id）必填")
 
-        if case.status not in ("REGISTERED", "RECEIVED"):
-            raise ValidationError(
-                "Cannot delete samples once case is IN_PROCESS or later"
-            )
-
-        sample_id_param = request.data.get("sample_id")
-        if not sample_id_param:
-            raise ValidationError("sample_id is required")
-
-        # Find CaseSample by sample UUID or CaseSample UUID
-        cs = case.case_samples.filter(sample_id=sample_id_param).first()
+        cs = case.case_samples.select_related("sample").filter(id=key).first()
         if not cs:
-            cs = case.case_samples.filter(id=sample_id_param).first()
+            cs = case.case_samples.select_related("sample").filter(sample_id=key).first()
         if not cs:
             raise NotFound("Sample not found in this case")
 
-        sample = cs.sample
-        role_display = cs.get_role_display()
+        smp = cs.sample
+        tid = cs.test_sample_id or smp.sample_id
+        stage = cs.workflow_stage or "REGISTERED"
 
+        # ① 签收后不可删
+        if smp.status != "REGISTERED" or stage not in ("REGISTERED", ""):
+            _st = dict(Sample._meta.get_field("status").choices).get(smp.status, smp.status)
+            raise ValidationError(
+                "样本 %s 已进入流程（%s），不能删除；如需作废请在对应模块处理" % (tid, _st)
+            )
+
+        # ② 有下游重采 → 先删下游
+        child = CaseSample.objects.filter(resample_of=cs).exclude(id=cs.id).first()
+        if child:
+            raise ValidationError("样本 %s 已有重采样本 %s，请先删除重采样本"
+                                  % (tid, child.test_sample_id or child.sample_id))
+
+        # ③ 任何下游数据 → 拒绝
+        hits = []
+        for model in _apps.get_models():
+            if model is CaseSample:
+                continue
+            for f in model._meta.get_fields():
+                if not getattr(f, "is_relation", False) or not getattr(f, "many_to_one", False):
+                    continue
+                try:
+                    tgt = f.remote_field.model
+                    if tgt is CaseSample:
+                        n = model.objects.filter(**{f.name: cs}).count()
+                    elif tgt is Sample:
+                        n = model.objects.filter(**{f.name: smp}).count()
+                    else:
+                        continue
+                except Exception:            # noqa: BLE001
+                    continue
+                if n:
+                    hits.append("%s(%d)" % (model._meta.verbose_name, n))
+        if hits:
+            raise ValidationError("样本 %s 已有下游数据（%s），不能删除"
+                                  % (tid, "、".join(hits[:5])))
+
+        # ④ 备份（失败即中止，宁可删不掉也不丢证据）
+        snap = {
+            "case": case.case_number, "case_status_before": case.status,
+            "case_sample": {"id": str(cs.id), "test_sample_id": cs.test_sample_id,
+                            "role": cs.role, "sample_source": cs.sample_source,
+                            "workflow_stage": cs.workflow_stage,
+                            "is_active": cs.is_active, "is_backup": cs.is_backup,
+                            "resample_of": str(cs.resample_of_id) if cs.resample_of_id else None,
+                            "resample_number": cs.resample_number,
+                            "collection_notes": cs.collection_notes,
+                            "created_at": cs.created_at.isoformat()},
+            "sample": {"id": str(smp.id), "sample_id": smp.sample_id, "status": smp.status,
+                       "sample_type": getattr(smp.sample_type, "code", None) or str(smp.sample_type or ""),
+                       "sample_source": smp.sample_source,
+                       "patient_name": getattr(smp, "patient_name", ""),
+                       "created_at": smp.created_at.isoformat()},
+            "deleted_by": getattr(request.user, "username", ""),
+        }
+        try:
+            _dir = "/app/backups/sample_delete"
+            _os.makedirs(_dir, exist_ok=True)
+            _path = "%s/%s_%s_%s.json" % (
+                _dir, case.case_number, str(tid or "sample").replace("/", "_"),
+                timezone.now().strftime("%Y%m%d_%H%M%S"))
+            with open(_path, "w", encoding="utf-8") as fh:
+                _json.dump(snap, fh, ensure_ascii=False, indent=2)
+        except Exception as exc:             # noqa: BLE001
+            raise ValidationError("备份失败，已中止删除：%s" % exc)
+
+        # ⑤ 审计 + 删除 + 重算状态
         with transaction.atomic():
-            # Soft-delete the Sample
-            sample.is_deleted = True
-            sample.save(update_fields=["is_deleted", "updated_at"])
+            try:
+                log_audit(request, "DELETE", cs, changes={
+                    "test_sample_id": {"old": tid, "new": None},
+                    "reason": {"old": "", "new": "案例管理删除未签收样本"},
+                }, entity_type="case_sample",
+                    entity_repr="%s/%s" % (case.case_number, tid))
+            except Exception:                # noqa: BLE001
+                pass
+            smp.delete()
+            case.refresh_from_db()
+            case.update_status()
 
-            # Delete the CaseSample association
-            cs.delete()
-
-        # If no samples left, keep as REGISTERED
+        case.refresh_from_db()
         remaining = case.case_samples.count()
-        if remaining == 0:
-            case.status = Case.Status.REGISTERED
-            case.save(update_fields=["status", "updated_at"])
-
         return Response({
-            "message": f"{role_display} sample {sample.sample_id} deleted",
+            "ok": True,
+            "message": "样本 %s 已删除" % tid,
+            "deleted": tid,
+            "backup": _path,
             "remaining_samples": remaining,
+            "case_status": case.status,
         })
 
     @action(detail=True, methods=["post"])

@@ -389,6 +389,37 @@ export default function Cases() {
     } catch { message.error("重采失败"); }
   };
 
+  /** 删除未签收样本（2026-12-02）：签收后不显示按钮，后端同样会拒绝 */
+  const confirmDeleteSample = (cs: any) => {
+    Modal.confirm({
+      title: "删除样本",
+      width: 540,
+      okText: "删除",
+      okButtonProps: { danger: true },
+      cancelText: "取消",
+      content: (
+        <div style={{ fontSize: 13, lineHeight: 1.9 }}>
+          确认删除 <Text code>{cs.test_sample_id || cs.sample_id}</Text>
+          （{cs.patient_name || "—"}）？<br />
+          只有「已登记、未签收」的样本能删；删除会写备份 + 审计，
+          删后该 PT 号可能被后续登记复用。
+        </div>
+      ),
+      onOk: async () => {
+        try {
+          const r = await (casesApi as any).deleteSample(selectedCase!.id, { case_sample_id: cs.id });
+          message.success(r?.data?.message || "已删除");
+          const fresh = await casesApi.get(selectedCase!.id);
+          setSelectedCase(fresh.data);
+          loadData(page);
+        } catch (e: any) {
+          const d = e?.response?.data;
+          message.error(Array.isArray(d) ? d[0] : (d?.detail || "删除失败"));
+        }
+      },
+    });
+  };
+
   const copyLink = (token: string) => {
     const url = `${window.location.origin}/register/${token}`;
     navigator.clipboard.writeText(url).then(() => message.success("链接已复制"));
@@ -1152,6 +1183,11 @@ export default function Cases() {
                   <Button size="small" type="link" onClick={() => toggleHistory(cs.id)}>
                     {historyOpen.has(cs.id) ? "收起历史" : "实验历史"}
                   </Button>
+                  {cs.sample_status === "REGISTERED"
+                    && (!cs.workflow_stage || cs.workflow_stage === "REGISTERED") && (
+                    <Button size="small" type="link" danger icon={<DeleteOutlined />}
+                      onClick={() => confirmDeleteSample(cs)}>删除</Button>
+                  )}
                 </Space>
                 {historyOpen.has(cs.id) && sampleHistory[cs.id] && (
                   <Timeline style={{ marginTop: 8 }} items={
