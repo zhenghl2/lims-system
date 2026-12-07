@@ -207,8 +207,13 @@ class Case(models.Model):
         - Resample: _R{n}, Redo: _T{n}
         - Combined: _R{n}_T{n}
         """
+        # 2026-12-07 修复：案例还没有 PT 时**不预分配**全局序号。
+        # 旧逻辑 self.assign_pt_number() 只改内存、不落库，样本号却永久用掉了这个
+        # “下一个案例的号”，随后该号被真正使用 → 跨案例重号
+        # （PT73027W 同时出现在 NIPPT-20261127-0014 与 NIPPT-20261130-0025）。
+        # 现在返回 None：样本号留空，等案例 PT 确定（导入/签收）后再统一分配。
         if not self.pt_number:
-            self.assign_pt_number()
+            return None
         base = self.pt_number
         if case_sample.role == "MOTHER":
             suffix = "W"
@@ -233,6 +238,14 @@ class Case(models.Model):
             tid += f"_R{resample_num}"
         if redo_num:
             tid += f"_T{redo_num}"
+        # 2026-12-07：跨案例唯一性保护 —— 同号已被别的案例占用时不再分配，
+        # 留空由签收流程按案例 PT 重新分配，避免再次制造重号。
+        if CaseSample.objects.filter(test_sample_id=tid).exclude(case_id=self.id).exists():
+            import logging
+            logging.getLogger(__name__).warning(
+                "generate_test_sample_id: %s 已被其它案例占用，跳过分配（case=%s role=%s）",
+                tid, self.case_number, getattr(case_sample, "role", ""))
+            return None
         return tid
 
     def assign_supplement_test_id(self, case_sample, save=True):
@@ -253,6 +266,9 @@ class Case(models.Model):
             .order_by("created_at")
         )
         candidate = self.generate_test_sample_id(case_sample)
+        if not candidate:
+            # 案例还没 PT（或候选号被别的案例占用）→ 留空，签收时再分配
+            return None
         if any((c.test_sample_id or "") == candidate for c in others):
             same = [c for c in others if c.role == case_sample.role]
             if case_sample.role == "ALLEGED_FATHER":
@@ -282,6 +298,8 @@ class Case(models.Model):
             case_sample.resample_of = origin
             case_sample.resample_number = next_n
             candidate = self.generate_test_sample_id(case_sample, resample_num=next_n)
+            if not candidate:
+                return None
         case_sample.test_sample_id = candidate
         if save:
             case_sample.save(update_fields=["test_sample_id", "resample_of", "resample_number"])

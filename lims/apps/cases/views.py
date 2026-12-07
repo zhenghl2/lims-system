@@ -1893,7 +1893,9 @@ class CaseViewSet(viewsets.ModelViewSet):
             _tn = next_n
             _cand = case.generate_test_sample_id(
                 new_cs, resample_num=original_cs.resample_number, redo_num=_tn)
-            while CaseSample.objects.filter(case=case, test_sample_id=_cand).exclude(id=new_cs.id).exists():
+            # 2026-12-07：_cand 可能为 None（案例无 PT / 撞号保护）——必须短路，
+            # 否则 filter(test_sample_id=None) 退化成 IS NULL，会无限自增
+            while _cand and CaseSample.objects.filter(case=case, test_sample_id=_cand).exclude(id=new_cs.id).exists():
                 _tn += 1
                 _cand = case.generate_test_sample_id(
                     new_cs, resample_num=original_cs.resample_number, redo_num=_tn)
