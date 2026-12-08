@@ -4428,15 +4428,22 @@ class NipptLibraryViewSet(NipptPhotosMixin, NipptBatchDeleteMixin, viewsets.Mode
                     .filter(is_qc=True, batch__status="COMPLETED", qc_status="PASS")
                     .exclude(id__in=_used_qc).select_related("case")):
             _tid = None
+            _cs = None
             if _es.case_sample_ids:
                 _cs = CaseSample.objects.filter(id=_es.case_sample_ids[0]).first()
                 _tid = _cs.test_sample_id if _cs else None
+            # 2026-12-08：同 Pooling —— QC 行沿用来源样本的签收地
+            _loc = (_cs.receipt_location or "") if _cs else ""
+            if not _loc:
+                _loc = (CaseSample.objects.filter(case_id=_es.case_id)
+                        .exclude(receipt_location="")
+                        .values_list("receipt_location", flat=True).first() or "")
             entries.append({
                 "case_id": str(_es.case_id), "case_number": "QC",
                 "patient_name": _es.patient_name, "role": "MOTHER", "category": "FEMALE_BLOOD",
                 "sample_types": [], "case_sample_ids": _es.case_sample_ids or [],
                 "test_sample_id": ((_tid + "-QC") if _tid and not str(_tid).endswith("-QC") else _tid),
-                "receipt_location": "", "dna_concentration": _es.dna_concentration,
+                "receipt_location": _loc, "dna_concentration": _es.dna_concentration,
                 "extraction_sample_id": str(_es.id), "is_qc": True, "qc_source_id": str(_es.id),
             })
         return Response({"female_count":sum(1 for e in entries if e["category"]=="FEMALE_BLOOD"),
@@ -4699,15 +4706,22 @@ class NipptPoolingViewSet(NipptBatchDeleteMixin, viewsets.ModelViewSet):
                     .filter(is_qc=True, batch__status="COMPLETED", qc_status="PASS")
                     .exclude(id__in=_used_qc)):
             _tid = None
+            _cs = None
             if _ls.case_sample_ids:
                 _cs = CaseSample.objects.filter(id=_ls.case_sample_ids[0]).first()
                 _tid = _cs.test_sample_id if _cs else None
+            # 2026-12-08：QC 行必须有签收地（沿用来源样本的），否则一按地点筛选 QC 就消失
+            _loc = (_cs.receipt_location or "") if _cs else ""
+            if not _loc:
+                _loc = (CaseSample.objects.filter(case_id=_ls.case_id)
+                        .exclude(receipt_location="")
+                        .values_list("receipt_location", flat=True).first() or "")
             entries.append({
                 "case_id": str(_ls.case_id), "case_number": "QC",
                 "patient_name": _ls.patient_name, "role": "MOTHER", "category": "FEMALE_BLOOD",
                 "sample_types": [], "case_sample_ids": _ls.case_sample_ids or [],
                 "test_sample_id": ((_tid + "-QC") if _tid and not str(_tid).endswith("-QC") else _tid),
-                "receipt_location": "", "is_qc": True, "qc_source_id": str(_ls.id),
+                "receipt_location": _loc, "is_qc": True, "qc_source_id": str(_ls.id),
             })
         return Response({"female_count":sum(1 for e in entries if e["category"]=="FEMALE_BLOOD"),
             "male_blood_count":sum(1 for e in entries if e["category"]=="MALE_BLOOD"),
