@@ -51,8 +51,9 @@ export default function NiptStepDetail({ step, batchId, onChanged }: {
     try {
       const res: any = await api.detail(batchId);
       setDetail(res.data);
-    } catch {
-      message.error("批次详情加载失败");
+    } catch (e: any) {
+      const code = e?.response?.status;
+      message.error(code === 404 ? "批次不存在或已删除" : "批次详情加载失败");
       setDetail(null);
     } finally {
       setLoading(false);

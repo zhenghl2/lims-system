@@ -13,6 +13,29 @@
 注意：当前这些权限只驱动**前端菜单与按钮的显示**（后端暂不做硬校验），
       以免误伤现有功能。后续若要收紧，可逐个接口按 module/action 校验。
 """
+import time
+from pathlib import Path as _Path
+
+from django.conf import settings
+
+# 前端权限开关：env UI_PERM_ENFORCE=True 或存在 lims/config/.ui_perm_enforce 即启用
+# 用标记文件是为了「不重建容器即可开关」，便于灰度与秒级回滚。
+_ENFORCE_FLAG = _Path(settings.BASE_DIR) / "lims" / "config" / ".ui_perm_enforce"
+_flag_cache = {"at": 0.0, "val": False}
+
+
+def ui_enforce_enabled():
+    if getattr(settings, "UI_PERM_ENFORCE", False):
+        return True
+    now = time.time()
+    if now - _flag_cache["at"] > 5:
+        try:
+            _flag_cache["val"] = _ENFORCE_FLAG.exists()
+        except OSError:
+            _flag_cache["val"] = False
+        _flag_cache["at"] = now
+    return _flag_cache["val"]
+
 
 # 模块清单：(key, 中文名, 所属子系统分组)
 MODULES = [
@@ -23,11 +46,13 @@ MODULES = [
     ("nipt_plasma",     "血浆分离",     "NIPT"),
     ("nipt_workflow",   "实验流程",     "NIPT"),
     ("nipt_reports",    "报告",         "NIPT"),
+    ("nipt_bioinfo",    "生信分析",     "NIPT"),
 
     # ── NIPPT 子系统 ────────────────────────────────────
     ("nippt_cases",     "案例管理",     "NIPPT"),
     ("nippt_register",  "案例登记",     "NIPPT"),
     ("nippt_bioinfo",   "生物信息学",   "NIPPT"),
+    ("nippt_reports",   "报告",         "NIPPT"),
 
     # ── HPV 子系统 ──────────────────────────────────────
     ("hpv",             "HPV 检测",     "HPV"),

@@ -16,7 +16,7 @@ from django.db.models import Count, Q
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
-from rest_framework.permissions import IsAdminUser
+from rest_framework.permissions import IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
 
 from lims.apps.audit.utils import log_audit
@@ -28,7 +28,7 @@ from .manage_role_serializers import (
     module_catalog,
 )
 from .models import Role, UserRole
-from .role_modules import all_permissions, normalize_permissions
+from .role_modules import all_permissions, normalize_permissions, ui_enforce_enabled
 
 logger = logging.getLogger(__name__)
 User = get_user_model()
@@ -346,7 +346,7 @@ def user_role_remove(request, pk, assignment_id):
 # ---------------------------------------------------------------- 我的权限
 
 @api_view(["GET"])
-@permission_classes([IsAdminUser])
+@permission_classes([IsAuthenticated])
 def my_permissions(request):
     """当前登录用户的生效权限（供前端菜单控制）。
 
@@ -360,6 +360,7 @@ def my_permissions(request):
             "permissions": all_permissions(),
             "source": "superuser",
             "note": "超级管理员拥有全部权限",
+            "enforce_ui": ui_enforce_enabled(),
         })
 
     perms = {}
@@ -379,4 +380,5 @@ def my_permissions(request):
         "permissions": perms,
         "source": "roles",
         "role_count": len([a for a in assignments if not (a.expires_at and a.expires_at < now)]),
+        "enforce_ui": ui_enforce_enabled(),
     })

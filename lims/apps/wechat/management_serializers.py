@@ -52,6 +52,50 @@ class SalesApplicationListSerializer(serializers.ModelSerializer):
         return WechatUser.objects.filter(user_id=obj.matched_user_id).exists()
 
 
+class SalesApplicationDetailSerializer(SalesApplicationListSerializer):
+    """详情：列表字段 + 创建账号 / 初始密码查看时间 / 审计链摘要。
+
+    用 SerializerMethodField 而不是 source="created_user.username"：
+    可空 FK 上做属性链在 DRF 里容易抛 AttributeError。
+    """
+
+    created_user_username = serializers.SerializerMethodField()
+    created_user_name = serializers.SerializerMethodField()
+    initial_password_shown_at = serializers.DateTimeField(read_only=True)
+    audit_trail = serializers.SerializerMethodField()
+
+    class Meta(SalesApplicationListSerializer.Meta):
+        fields = SalesApplicationListSerializer.Meta.fields + [
+            "created_user_username", "created_user_name",
+            "initial_password_shown_at", "audit_trail",
+        ]
+        read_only_fields = fields
+
+    def get_created_user_username(self, obj):
+        return obj.created_user.username if obj.created_user_id else None
+
+    def get_created_user_name(self, obj):
+        return obj.created_user.first_name if obj.created_user_id else None
+
+    def get_audit_trail(self, obj):
+        """最近 20 条审计（新→旧）。审计链本身不可改，这里只做只读展示。"""
+        from lims.apps.audit.models import AuditLog
+
+        rows = (
+            AuditLog.objects.filter(entity_type="sales_application", entity_id=obj.id)
+            .order_by("-timestamp")[:20]
+        )
+        return [
+            {
+                "action": a.action,
+                "user_email": a.user_email,
+                "timestamp": a.timestamp,
+                "changes": a.changes or {},
+            }
+            for a in rows
+        ]
+
+
 class SalesApplicationRejectSerializer(serializers.Serializer):
     reason = serializers.CharField(required=True, max_length=200, allow_blank=False)
 

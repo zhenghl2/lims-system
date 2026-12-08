@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Modal, Descriptions, Table, Tag, Button, Space, Alert, Spin, Empty } from "antd";
-import { ReloadOutlined } from "@ant-design/icons";
+import { ReloadOutlined, LinkOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { samplesApi } from "../api";
 
@@ -16,6 +16,16 @@ const ACTION_LABEL: Record<string, string> = {
 };
 
 const fmt = (v?: string) => (v ? dayjs(v).format("MM-DD HH:mm") : "-");
+
+/** 2026-12-08：实验步骤 → 批次页路由（点批次号直接跳过去） */
+const STEP_ROUTE: Record<string, string> = {
+  PLASMA_SEPARATED: "/plasma-separation",
+  EXTRACTION: "/nipt/extraction",
+  LIBRARY: "/nipt/library",
+  POOLING: "/nipt/pooling",
+  SEQUENCING: "/nipt/sequencing",
+  BIOINFO: "/nipt/bioinformatics",
+};
 
 /**
  * 样本实验记录弹窗 —— 2026-12-08
@@ -60,13 +70,24 @@ export default function SampleTimelineModal({
       ),
     },
     {
-      title: "批次", dataIndex: "batch", width: 220,
-      render: (v: string, r: any) => v ? (
-        <span>
-          {v}
-          {r.batch_status ? <Tag style={{ marginLeft: 4, fontSize: 10 }}>{r.batch_status}</Tag> : null}
-        </span>
-      ) : "-",
+      title: "批次", dataIndex: "batch", width: 240,
+      render: (v: string, r: any) => {
+        if (!v) return "-";
+        const tag = r.batch_status ? (
+          <Tag style={{ marginLeft: 4, fontSize: 10 }}>{r.batch_status}</Tag>
+        ) : null;
+        // 没有 batch_id（历史数据/批次已删）→ 保持纯文本
+        if (!r.batch_id) return <span>{v}{tag}</span>;
+        const href = `${STEP_ROUTE[r.step] || "/nipt/extraction"}?batch=${r.batch_id}`;
+        return (
+          <span>
+            <a href={href} target="_blank" rel="noopener noreferrer" title="在新标签页打开该批次">
+              {v} <LinkOutlined style={{ fontSize: 11 }} />
+            </a>
+            {tag}
+          </span>
+        );
+      },
     },
     {
       title: "行状态", dataIndex: "status", width: 110,

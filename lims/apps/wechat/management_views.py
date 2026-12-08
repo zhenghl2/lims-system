@@ -22,6 +22,7 @@ from lims.apps.organizations.models import Site
 from lims.apps.users.models import Role, UserRole
 
 from .management_serializers import (
+    SalesApplicationDetailSerializer,
     SalesApplicationListSerializer,
     SalesApplicationRejectSerializer,
 )
@@ -146,7 +147,7 @@ def sales_application_detail(request, pk):
     ).first()
     if obj is None:
         return Response({"error": "申请不存在"}, status=status.HTTP_404_NOT_FOUND)
-    return Response(SalesApplicationListSerializer(obj).data)
+    return Response(SalesApplicationDetailSerializer(obj).data)
 
 
 @api_view(["POST"])

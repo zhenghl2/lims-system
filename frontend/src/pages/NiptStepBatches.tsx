@@ -1,6 +1,6 @@
 // NiptStepBatches.tsx — NIPT 实验流程「分步批次」列表（阶段3：5 步全部走新表）
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Card, Table, Tag, Button, Typography, Space, message, Modal, Alert, Input, Tooltip, Row, Col, Empty } from "antd";
 import NiptStepDetail from "./NiptStepDetail";
 import { ReloadOutlined, PlusOutlined, DeleteOutlined, MenuFoldOutlined, MenuUnfoldOutlined } from "@ant-design/icons";
@@ -48,6 +48,16 @@ export default function NiptStepBatches() {
 
   // 2026-11-10：切换步骤时必须清掉选中批次（上一步的批次号在新步骤里不存在 → 加载失败）
   useEffect(() => { setSelectedId(""); }, [step]);
+
+  // 2026-12-08：支持深链「样本实验记录 → 批次」（/nipt/<step>?batch=<批次id>）
+  // 直接按 id 打开右侧详情，不依赖左侧列表是否已加载到该批次
+  const [searchParams] = useSearchParams();
+  const deepBatch = searchParams.get("batch") || "";
+  useEffect(() => {
+    if (!deepBatch) return;
+    setSelectedId(deepBatch);
+    setSelectedStep(step);
+  }, [deepBatch, step]);
   const [loading, setLoading] = useState(false);
   const [pending, setPending] = useState<{ count: number; results: any[] }>({ count: 0, results: [] });
   const [modalOpen, setModalOpen] = useState(false);

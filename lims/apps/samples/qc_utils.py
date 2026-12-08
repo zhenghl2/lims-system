@@ -114,7 +114,8 @@ def build_timeline(sample) -> dict:
             at = None
         steps.append({
             "step": "PLASMA_SEPARATED", "label": STEP_LABELS["PLASMA_SEPARATED"],
-            "attempt": 1, "batch": b.batch_number, "batch_status": b.status,
+            "attempt": 1, "batch": b.batch_number, "batch_id": str(b.id),
+            "batch_status": b.status,
             "status": r.qc_result, "qc_status": r.qc_result,
             "qc_note": r.qc_reason or r.notes or "",
             "operator": getattr(b.operator, "username", "") or "",
@@ -140,6 +141,8 @@ def build_timeline(sample) -> dict:
             steps.append({
                 "step": code, "label": STEP_LABELS.get(code, code),
                 "attempt": attempt, "batch": r.batch.batch_number if r.batch else "",
+                # 2026-12-08：批次 id 供前端跳转（号码不唯一到表，必须带 id + step 区分）
+                "batch_id": str(r.batch_id) if r.batch_id else "",
                 "batch_status": r.batch.status if r.batch else "",
                 "status": r.status, "qc_status": r.qc_status or "",
                 "qc_note": r.qc_note or "", "operator": r.operator or "",

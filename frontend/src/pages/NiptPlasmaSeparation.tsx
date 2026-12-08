@@ -1,5 +1,6 @@
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
   Table, Button, Tag, Space, Typography, Modal, Form,
   Input, InputNumber, TimePicker, DatePicker, message, Card, Empty, Row, Col,
@@ -103,6 +104,23 @@ export default function NiptPlasmaSeparation() {
     setSelectedBatch(batch);
     fetchDetail(batch.id);
   };
+
+  // 2026-12-08：支持深链「样本实验记录 → 批次」（/plasma-separation?batch=<批次id>）
+  const [searchParams] = useSearchParams();
+  const deepBatch = searchParams.get("batch") || "";
+  const deepApplied = useRef(false);
+  useEffect(() => {
+    if (!deepBatch || deepApplied.current || !batches.length) return;
+    deepApplied.current = true;
+    const hit = batches.find((x: any) => x.id === deepBatch);
+    if (hit) {
+      selectBatch(hit);
+    } else {
+      // 不在前 50 条里 → 直接按 id 拉详情
+      setSelectedBatch({ id: deepBatch, batch_number: "" });
+      fetchDetail(deepBatch);
+    }
+  }, [deepBatch, batches.length]);
 
   // Load QC reasons once on mount
   useEffect(() => {
