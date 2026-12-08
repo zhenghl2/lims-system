@@ -1,5 +1,5 @@
 import { useEffect, useState, useMemo, useRef } from "react";
-import { Form, Input, Upload, DatePicker, Select, Button, Card, Row, Col, Checkbox, Space, message, InputNumber, Typography, Popover, Radio, Tag, Table } from "antd";
+import { Form, Input, Upload, DatePicker, Select, Button, Card, Row, Col, Checkbox, Space, message, InputNumber, Typography, Popover, Radio, Tag, Table, Modal, Empty, Spin } from "antd";
 import { PlusOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import api from "../api/client";
@@ -316,6 +316,43 @@ export default function NiptExtractionTab({ batch, samples, onRefresh, apiBase =
   };
 
 
+  // ── 2026-12-08：质控样本（既往阳性 + 有剩余血浆）──
+  const [qcOpen, setQcOpen] = useState(false);
+  const [qcLoading, setQcLoading] = useState(false);
+  const [qcRows, setQcRows] = useState<any[]>([]);
+  const [qcQuery, setQcQuery] = useState("");
+  const [qcAdding, setQcAdding] = useState("");
+
+  const loadQcCandidates = async (kw?: string) => {
+    setQcLoading(true);
+    try {
+      const r = await api.get("/nipt/extraction/qc-candidates/", {
+        params: { q: kw !== undefined ? kw : qcQuery, batch: batch.id },
+      });
+      setQcRows(r.data?.results || []);
+    } catch (e: any) {
+      message.error(e?.response?.data?.error || "加载质控候选失败");
+    } finally {
+      setQcLoading(false);
+    }
+  };
+
+  const openQcPicker = () => { setQcOpen(true); loadQcCandidates(""); };
+
+  const addQcSample = async (row: any) => {
+    setQcAdding(row.id);
+    try {
+      const r = await api.post(`/nipt/extraction/${batch.id}/add-qc/`, { sample_id: row.id });
+      message.success(r.data?.message || "已加入质控样本", 6);
+      await loadQcCandidates();
+      onRefresh?.();
+    } catch (e: any) {
+      message.error(e?.response?.data?.error || "加入失败");
+    } finally {
+      setQcAdding("");
+    }
+  };
+
   const { signed: opSigned, name: opSigner } = getSignStatus(edata, "operator");
   const { signed: rvSigned, name: rvSigner } = getSignStatus(edata, "reviewer");
   const [opModal, setOpModal] = useState(false);
@@ -437,6 +474,13 @@ export default function NiptExtractionTab({ batch, samples, onRefresh, apiBase =
 
   return (
     <div>
+      {/* 质控样本入口（2026-12-08） */}
+      {batch.status !== "COMPLETED" && (
+        <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 8 }}>
+          <Button onClick={openQcPicker}>＋ 质控样本</Button>
+        </div>
+      )}
+
       {/* Method & Region */}
       <Row gutter={16} style={{ marginBottom: 16 }}>
         <Col span={8}>
@@ -768,6 +812,70 @@ export default function NiptExtractionTab({ batch, samples, onRefresh, apiBase =
         {opSigned ? <Button style={{color:"#52c41a",borderColor:"#52c41a"}} onClick={() => openSign("op")}>{t("nipt.extraction.operatorLabel")}: {opSigner} ✓</Button> : <Button onClick={() => openSign("op")}>{t("nipt.extraction.operatorSign")}</Button>}
         {rvSigned ? <Button style={{color:"#52c41a",borderColor:"#52c41a"}} onClick={() => openSign("rv")}>{t("nipt.extraction.reviewerLabel")}: {rvSigner} ✓</Button> : <Button onClick={() => openSign("rv")}>{t("nipt.extraction.reviewerSign")}</Button>}
       </Space>
+      <Modal
+        open={qcOpen}
+        title="添加质控样本（既往阳性 · 有剩余血浆）"
+        width={900}
+        footer={null}
+        onCancel={() => setQcOpen(false)}
+        destroyOnClose
+      >
+        <Space style={{ marginBottom: 10 }}>
+          <Input.Search
+            placeholder="样本号 / VG ID / 姓名"
+            allowClear
+            style={{ width: 320 }}
+            value={qcQuery}
+            onChange={(e) => setQcQuery(e.target.value)}
+            onSearch={(v) => loadQcCandidates(v)}
+          />
+          <Button onClick={() => loadQcCandidates()}>刷新</Button>
+          <span style={{ color: "#8c8c8c", fontSize: 12 }}>
+            加入后自动扣 1 管血浆，并写审计（QC_USED）
+          </span>
+        </Space>
+        {qcLoading ? (
+          <div style={{ padding: 30, textAlign: "center" }}><Spin /></div>
+        ) : qcRows.length === 0 ? (
+          <Empty description="暂无阳性且有剩余血浆的样本" />
+        ) : (
+          <Table
+            size="small"
+            rowKey="id"
+            dataSource={qcRows}
+            pagination={{ pageSize: 8, size: "small" }}
+            columns={[
+              { title: "样本号", dataIndex: "sample_id", width: 150 },
+              { title: "VG ID", dataIndex: "vg_id", width: 110 },
+              { title: "姓名", dataIndex: "patient_name", width: 160, ellipsis: true },
+              {
+                title: "阳性项", dataIndex: "positive", width: 160,
+                render: (v: string[]) => (v || []).map((x) => <Tag key={x} color="red">{x}</Tag>),
+              },
+              { title: "结果", dataIndex: "result", width: 120, render: (v: string) => v || "-" },
+              {
+                title: "剩余血浆", dataIndex: "plasma_remaining", width: 90,
+                render: (v: number) => <b>{v} 管</b>,
+              },
+              { title: "来源生信批次", dataIndex: "source_bio_batch", width: 170, render: (v: string) => v || "-" },
+              {
+                title: "", key: "op", width: 90, fixed: "right" as const,
+                render: (_: any, r: any) => (
+                  <Button
+                    size="small"
+                    type="primary"
+                    loading={qcAdding === r.id}
+                    onClick={() => addQcSample(r)}
+                  >
+                    加入
+                  </Button>
+                ),
+              },
+            ]}
+          />
+        )}
+      </Modal>
+
       <NiptSignerModal open={opModal} role="operator" roleLabel={t("nipt.extraction.operatorLabel")} batchId={batch.id} currentSigner={opSigner||null} signUrl={`${apiBase}/${batch.id}/extraction/sign/`} onDone={()=>{setOpModal(false);onRefresh()}} onCancel={()=>setOpModal(false)} />
       <NiptSignerModal open={rvModal} role="reviewer" roleLabel={t("nipt.extraction.reviewerLabel")} batchId={batch.id} currentSigner={rvSigner||null} signUrl={`${apiBase}/${batch.id}/extraction/sign/`} onDone={()=>{setRvModal(false);onRefresh()}} onCancel={()=>setRvModal(false)} />
     </div>

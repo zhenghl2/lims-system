@@ -182,3 +182,52 @@ def build_timeline(sample) -> dict:
         "can_recollect": bool(failed or rejected),
         "redo_blocked_reason": "" if remaining > 0 else "剩余血浆为 0，无法重做，请走重采",
     }
+
+
+# ── 2026-12-08：生信结果阳性判定（结构取自 chip 导入的真实 entry）──
+POSITIVE_RISK_KEYS = ["t21", "t18", "t13", "xo", "xxx", "xxy", "xyy"]
+POSITIVE_TEXT_KEYS = ["result", "all_chrom", "plus_result", "plus_highrisk_items"]
+
+
+def positive_items(summary) -> list:
+    """返回命中的阳性项（如 ['T21'] / ['RESULT']），空列表 = 阴性。
+
+    真实 entry 形如：
+      {"t21": "Low Risk", "t18": "Low Risk", "t13": "Low Risk",
+       "xo"/"xxx"/"xxy"/"xyy": "Low Risk", "result": "normal/normal",
+       "all_chrom": "低风险", "plus_result": "低风险", "qc_status": "PASS"}
+    任一 T13/T18/T21/XO/XXX/XXY/XYY = High Risk，或 result 含 chr13/18/21，
+    或 all_chrom / plus_result 含「高风险 / High Risk / 阳性」→ 阳性。
+    """
+    if not isinstance(summary, dict):
+        return []
+    hits = []
+    for k in POSITIVE_RISK_KEYS:
+        v = str(summary.get(k) or "")
+        if v and ("high" in v.lower() or "高" in v or "阳性" in v):
+            hits.append(k.upper())
+    for k in POSITIVE_TEXT_KEYS:
+        v = str(summary.get(k) or "")
+        if not v:
+            continue
+        low = v.lower()
+        if ("chr21" in low or "chr18" in low or "chr13" in low
+                or "high risk" in low or "高风险" in v or "阳性" in v):
+            hits.append(k.upper())
+    return list(dict.fromkeys(hits))
+
+
+def batch_results_map():
+    """{sample_id: (entry, batch_number, created_at)} —— 每样本取最新一条有结果的生信行。"""
+    from lims.apps.nipt_workflow.models import NiptBioinformaticsSample
+    latest = {}
+    qs = (NiptBioinformaticsSample.objects
+          .exclude(result_summary__isnull=True).exclude(result_summary={})
+          .select_related("batch", "sample").order_by("sample_id", "-created_at"))
+    for r in qs:
+        sid = str(r.sample_id)
+        if sid in latest:
+            continue
+        latest[sid] = (r.result_summary or {}, r.batch.batch_number if r.batch else "",
+                       r.processed_at or r.created_at)
+    return latest

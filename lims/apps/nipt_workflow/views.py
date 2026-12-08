@@ -229,8 +229,13 @@ class _StepBatchViewSet(viewsets.GenericViewSet,
         if hasattr(batch, "extraction_data"):
             self._sync_wells_from_plate_layout(batch)
 
+        self._apply_row_payload(batch, payload)
         self._apply_sample_results(batch, payload.get("sample_results") or {})
         return Response(self.detail_serializer_class(batch).data)
+
+    def _apply_row_payload(self, batch, payload):
+        """把按「样本行 id」组织的 payload 落到行上（默认不做；生信重写）。"""
+        return 0
 
     def _apply_sample_results(self, batch, results):
         """把组件的 sample_results（按 vgId / 条码 / sample_id 索引）落到本批次样本行的 QC 上。
@@ -482,6 +487,88 @@ class NiptExtractionViewSet(_StepBatchViewSet):
              "receipt_date": str(s.receipt_date or "")}
             for s in qs[:500]]})
 
+    # ── 2026-12-08：质控样本（阳性 + 有剩余血浆的既往样本）──
+    @action(detail=False, methods=["get"], url_path="qc-candidates")
+    def qc_candidates(self, request):
+        from lims.apps.samples.qc_utils import batch_results_map, positive_items
+        q = (request.query_params.get("q") or "").strip().lower()
+        batch_id = request.query_params.get("batch") or ""
+        data = batch_results_map()
+        ids = [k for k in data.keys()]
+        samples = {str(x.id): x for x in Sample.objects.filter(id__in=ids, is_deleted=False)
+                   .select_related("panel")}
+        out = []
+        for sid, (entry, batch_no, at) in data.items():
+            s = samples.get(sid)
+            if s is None:
+                continue
+            if (s.plasma_remaining or 0) <= 0:
+                continue
+            hits = positive_items(entry)
+            if not hits:
+                continue
+            if batch_id and NiptExtractionSample.objects.filter(batch_id=batch_id, sample=s).exists():
+                continue
+            hay = ("%s %s %s" % (s.sample_id, s.vg_id or "", s.patient_name or "")).lower()
+            if q and q not in hay:
+                continue
+            out.append({
+                "id": str(s.id), "sample_id": s.sample_id, "vg_id": s.vg_id or "",
+                "patient_name": s.patient_name or "", "sample_source": s.sample_source or "",
+                "plasma_remaining": s.plasma_remaining,
+                "positive": hits, "result": entry.get("result") or "",
+                "all_chrom": entry.get("all_chrom") or "",
+                "t21": entry.get("t21") or "", "t18": entry.get("t18") or "",
+                "t13": entry.get("t13") or "",
+                "qa_status": entry.get("qc_status") or "",
+                "source_bio_batch": batch_no,
+                "result_at": at.isoformat() if at else None,
+            })
+        out.sort(key=lambda x: (x["result_at"] or "", x["sample_id"]), reverse=True)
+        return Response({"count": len(out), "results": out[:200]})
+
+    @action(detail=True, methods=["post"], url_path="add-qc")
+    @transaction.atomic
+    def add_qc(self, request, pk=None):
+        """把一个阳性既往样本作为质控样本加入本提取批次（扣 1 管血浆）。"""
+        from lims.apps.samples.qc_utils import positive_items
+        batch = self.get_object()
+        if batch.status == "COMPLETED":
+            return Response({"error": "批次已完成，不能添加质控样本"}, status=status.HTTP_400_BAD_REQUEST)
+        sid = (request.data or {}).get("sample_id")
+        if not sid:
+            return Response({"error": "sample_id is required"}, status=status.HTTP_400_BAD_REQUEST)
+        s = Sample.objects.select_for_update().filter(id=sid).first()
+        if s is None:
+            return Response({"error": "样本不存在"}, status=status.HTTP_404_NOT_FOUND)
+        if NiptExtractionSample.objects.filter(batch=batch, sample=s).exists():
+            return Response({"error": "该样本已在本批次中"}, status=status.HTTP_400_BAD_REQUEST)
+        if (s.plasma_remaining or 0) <= 0:
+            return Response({"error": "该样本已无剩余血浆，不能作质控"}, status=status.HTTP_400_BAD_REQUEST)
+        source_row = (NiptBioinformaticsSample.objects.filter(sample=s)
+                      .exclude(result_summary={}).order_by("-created_at").first())
+        hits = positive_items(source_row.result_summary) if source_row else []
+        if not hits:
+            return Response({"error": "该样本没有阳性结果，不能作质控"}, status=status.HTTP_400_BAD_REQUEST)
+
+        row = NiptExtractionSample.objects.create(
+            batch=batch, sample=s, patient_name=s.patient_name or "",
+            sample_source=s.sample_source or "", status="QUEUED",
+            plate_number=1, is_qc=True,
+        )
+        s.plasma_remaining = (s.plasma_remaining or 0) - 1
+        hist = list(s.experiment_history or [])
+        hist.append({"action": "QC_USED", "batch": batch.batch_number,
+                     "positive": hits, "plasma_remaining": s.plasma_remaining,
+                     "timestamp": timezone.now().isoformat()})
+        s.experiment_history = hist
+        s.save()
+        return Response({
+            "id": str(row.id), "sample_id": s.sample_id, "is_qc": True,
+            "plasma_remaining": s.plasma_remaining, "positive": hits,
+            "message": f"已加入质控样本 {s.sample_id}（阳性: {', '.join(hits)}），剩余血浆 {s.plasma_remaining} 份",
+        })
+
     @action(detail=True, methods=["post"], url_path="save_extraction")
     def save_extraction(self, request, pk=None):
         return self._save_data(request)
@@ -526,6 +613,12 @@ class NiptLibraryViewSet(_StepBatchViewSet):
                    or NiptExtractionSample.objects.filter(sample=s).order_by("-created_at").first())
             upstream[s.id] = row.id if row else None
 
+        # 2026-12-08：质控样本标记逐级透传（提取 → 建库）
+        qc_flag = {}
+        if upstream:
+            for up in NiptExtractionSample.objects.filter(id__in=[v for v in upstream.values() if v]):
+                qc_flag[up.sample_id] = bool(getattr(up, "is_qc", False))
+
         with transaction.atomic():
             batch = NiptLibraryBatch.objects.create(
                 batch_number=NiptLibraryBatch.generate_batch_number(), status="DRAFT",
@@ -535,6 +628,7 @@ class NiptLibraryViewSet(_StepBatchViewSet):
                 NiptLibrarySample.objects.create(
                     batch=batch, sample=s, patient_name=s.patient_name or "",
                     sample_source=s.sample_source or "", status="QUEUED", plate_number=1,
+                    is_qc=qc_flag.get(s.id, False),
                     source_extraction_sample_id=upstream.get(s.id),
                 )
             # 2026-10-27：region 从上游提取批次自动继承（全部同区时才填），避免建库批次 region 空白
@@ -606,12 +700,17 @@ class _ChainStepMixin:
         if want_up:
             for row in self.UPSTREAM_MODEL.objects.filter(id__in=want_up):
                 ptr[row.sample_id] = row.id
+        qc_flag = {}
         for s in samples:
             if s.id in ptr:
                 continue
             row = (self.UPSTREAM_MODEL.objects.filter(sample=s)
                    .order_by("-created_at").first())
             ptr[s.id] = row.id if row else None
+        # 2026-12-08：is_qc 必须逐级透传，否则质控品走到下一步就丢标记
+        if ptr:
+            for up in self.UPSTREAM_MODEL.objects.filter(id__in=[v for v in ptr.values() if v]):
+                qc_flag[up.sample_id] = bool(getattr(up, "is_qc", False))
 
         # 2026-11-05（用户口径）：测序批次由操作员手填 chip 号直接当批次号
         # （chip7047 → Report Code 前缀 R7047，index 表 Batch Number 也用它）。
@@ -639,6 +738,7 @@ class _ChainStepMixin:
                 self.sample_model.objects.create(
                     batch=batch, sample=s, patient_name=s.patient_name or "",
                     sample_source=s.sample_source or "", status="QUEUED", plate_number=1,
+                    is_qc=qc_flag.get(s.id, False),
                     **{self.UPSTREAM_PTR: ptr.get(s.id)},
                 )
         return Response(self.detail_serializer_class(batch).data, status=status.HTTP_201_CREATED)
@@ -733,6 +833,32 @@ class NiptBioinformaticsViewSet(_ChainStepMixin, _StepBatchViewSet):
     @action(detail=True, methods=["post"], url_path="save_bioinformatics")
     def save_bioinformatics(self, request, pk=None):
         return self._save_data(request)
+
+    def _apply_row_payload(self, batch, payload):
+        """2026-12-08：bioinformatics_data 按「样本行 id」存结果 → 同步到行。
+
+        之前只写批次 JSON，行上 result_summary 永远为空、qc_status 永远 PASS，
+        导致样本模块看不到生信结果与失败、报告也拿不到结果。
+        """
+        rows = {str(r.id): r for r in batch.samples.all()}
+        n = 0
+        for rid, entry in (payload or {}).items():
+            if not isinstance(entry, dict):
+                continue
+            r = rows.get(str(rid))
+            if r is None:
+                continue
+            qc = str(entry.get("qc_status") or entry.get("qc") or "").strip()
+            upd = {"result_summary": entry, "processed_at": timezone.now()}
+            if qc:
+                passed = qc.upper().startswith("PASS")
+                upd["qc_status"] = "PASS" if passed else "FAIL"
+                upd["status"] = "PASSED_QC" if passed else "FAILED_QC"
+                if not passed:
+                    upd["qc_note"] = str(entry.get("qc_note") or qc)[:2000]
+            type(r).objects.filter(id=r.id).update(**upd)
+            n += 1
+        return n
 
 
 class NiptPendingCountsView(APIView):
