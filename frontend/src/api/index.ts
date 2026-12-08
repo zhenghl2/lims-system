@@ -65,6 +65,9 @@ export const samplesApi = {
     api.post(`/samples/${id}/recollect/`, data || {}),
   // 2026-12-08：样本完整实验记录（各步批次/QC/操作人 + 历史事件）
   timeline: (id: string) => api.get(`/samples/${id}/experiment-timeline/`),
+  // 2026-12-08：重采一步登记（旧样本置完成 + 新建重采样本）
+  recollectNew: (id: string, data?: Record<string, unknown>) =>
+    api.post(`/samples/${id}/recollect-new/`, data || {}),
 };
 
 // ── Runs ──────────────────────────────────────────────────────

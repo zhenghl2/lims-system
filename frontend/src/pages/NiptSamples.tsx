@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useRef } from "react";
-import { Table, Button, Tag, Modal, Form, Input, DatePicker, Select, InputNumber, Space, Typography, message, Popconfirm, Switch, Popover, Checkbox, Image, Tooltip } from "antd";
+import { Table, Button, Tag, Modal, Form, Input, DatePicker, Select, InputNumber, Space, Typography, message, Popconfirm, Switch, Popover, Checkbox, Image, Tooltip, Alert } from "antd";
 import { PlusOutlined, DeleteOutlined, ReloadOutlined, UploadOutlined, SettingOutlined, DownloadOutlined } from "@ant-design/icons";
 import { Upload } from "antd";
 import * as XLSX from "xlsx";
@@ -249,7 +249,11 @@ export default function NiptSamples() {
           {/* 🆕 重做：有剩余血浆 → 复用血浆重新排队 */}
           {(record.status === "REJECTED" || !!record.failed_step) && record.plasma_remaining > 0 && (
             <Popconfirm
-              title={<div style={{ maxWidth: 260 }}><div>确认重做此样本？</div><div style={{ fontSize: 12, color: "#666", marginTop: 6 }}>剩余血浆: <b>{record.plasma_remaining}</b> 份<br/>失败原因: {record.rejection_reason}</div></div>}
+              title={<div style={{ maxWidth: 300 }}><div>确认重做此样本？</div><div style={{ fontSize: 12, color: "#666", marginTop: 6 }}>
+                {record.failed_step ? <><span>失败步骤: <b>{record.failed_step_label || record.failed_step}</b></span><br/><span>原因: {record.failure_note || "-"}</span><br/></> : null}
+                剩余血浆: <b>{record.plasma_remaining}</b> 份 → 重做后 <b>{record.plasma_remaining - 1}</b> 份<br/>
+                样本回到「血浆已分离」，需重新提取
+              </div></div>}
               onConfirm={() => handleRedo(record.id)}
               okText="重做"
             >
@@ -258,13 +262,13 @@ export default function NiptSamples() {
           )}
           {/* 🆕 重采 */}
           {(record.status === "REJECTED" || !!record.failed_step) && (
-            <Popconfirm
-              title={<div style={{ maxWidth: 260 }}><div>确认重采？</div><div style={{ fontSize: 12, color: "#666", marginTop: 6 }}>失败原因: {record.rejection_reason}<br/>剩余血浆: {record.plasma_remaining ?? "-"} 份<br/>样本将标记为完成</div></div>}
-              onConfirm={() => handleRecollect(record.id)}
-              okText="确认重采"
+            <Button
+              size="small"
+              style={{ borderColor: "#722ed1", color: "#722ed1" }}
+              onClick={() => setRecollectTarget(record)}
             >
-              <Button size="small" style={{ borderColor: "#722ed1", color: "#722ed1" }}>🩸 重采</Button>
-            </Popconfirm>
+              🩸 重采
+            </Button>
           )}
 
           {/* 🆕 实验记录：各步批次/QC/操作人 + 失败时重做/重采（2026-12-08） */}
@@ -661,13 +665,29 @@ export default function NiptSamples() {
     }
   };
 
-  const handleRecollect = async (id: string) => {
+  // 2026-12-08：重采一步登记（旧样本置完成 + 自动新建样本）
+  const [recollectTarget, setRecollectTarget] = useState<any>(null);
+  const [recollecting, setRecollecting] = useState(false);
+  const [recollectForm] = Form.useForm();
+
+  const submitRecollect = async () => {
+    let v: any;
+    try { v = await recollectForm.validateFields(); } catch { return; }
+    setRecollecting(true);
     try {
-      const res = await samplesApi.recollect(id, {});
-      message.success(res.data.message || "已标记为重采");
+      const res = await samplesApi.recollectNew(recollectTarget.id, {
+        collection_date: v.collection_date ? v.collection_date.format("YYYY-MM-DD") : undefined,
+        receipt_date: v.receipt_date ? v.receipt_date.format("YYYY-MM-DD") : undefined,
+        reason: v.reason || "",
+      });
+      message.success(res.data.message || "已重采", 6);
+      setRecollectTarget(null);
+      recollectForm.resetFields();
       fetchData();
     } catch (err: any) {
-      message.error(err?.response?.data?.error || "操作失败");
+      message.error(err?.response?.data?.error || "重采失败");
+    } finally {
+      setRecollecting(false);
     }
   };
 
@@ -988,8 +1008,44 @@ export default function NiptSamples() {
         sampleId={timelineId}
         onClose={() => setTimelineId("")}
         onRedo={(id) => { setTimelineId(""); handleRedo(id); }}
-        onRecollect={(id) => { setTimelineId(""); handleRecollect(id); }}
+        onRecollect={(id) => {
+          setTimelineId("");
+          setRecollectTarget(data.find((x: any) => String(x.id) === String(id)) || { id });
+        }}
       />
+
+      <Modal
+        open={!!recollectTarget}
+        title={recollectTarget ? `重采登记 · ${recollectTarget.sample_id || ""}` : "重采登记"}
+        onCancel={() => setRecollectTarget(null)}
+        onOk={submitRecollect}
+        confirmLoading={recollecting}
+        okText="确认重采并新建样本"
+        width={520}
+        destroyOnClose
+      >
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message={`旧样本将标记为「已完成」；系统自动新建重采样本并关联来源 ${recollectTarget?.vg_id || recollectTarget?.sample_id || ""}`}
+        />
+        <Form
+          form={recollectForm}
+          layout="vertical"
+          initialValues={{ collection_date: dayjs(), receipt_date: dayjs() }}
+        >
+          <Form.Item name="collection_date" label="采样日期">
+            <DatePicker style={{ width: "100%" }} />
+          </Form.Item>
+          <Form.Item name="receipt_date" label="到样日期">
+            <DatePicker style={{ width: "100%" }} />
+          </Form.Item>
+          <Form.Item name="reason" label="重采原因">
+            <Input.TextArea rows={2} placeholder={recollectTarget?.failure_note || recollectTarget?.rejection_reason || "如：血浆不足 / 浓度低"} />
+          </Form.Item>
+        </Form>
+      </Modal>
     </div>
   );
 }

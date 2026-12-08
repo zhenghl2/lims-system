@@ -441,8 +441,31 @@ class NiptExtractionViewSet(_StepBatchViewSet):
         return Response(self.detail_serializer_class(batch).data, status=status.HTTP_201_CREATED)
 
     def pending_queryset(self):
-        """待提取：NIPT* 样本，状态在血浆已分离~提取之间，且尚未进入任何提取批次。"""
-        used = list(NiptExtractionSample.objects.values_list("sample_id", flat=True))
+        """待提取：NIPT* 样本，状态在血浆已分离~提取之间，且尚未进入任何提取批次。
+
+        2026-12-08：重做样本放行 —— 若「最近一次重做（RETEST）」晚于该样本最后一次提取行，
+        说明它正在等待重新提取 → 不当作「已用过」，重新进入待提取清单；
+        一旦新的提取行建出来，就恢复正常排除（不会重复排队）。
+        """
+        from django.utils.dateparse import parse_datetime
+        latest = {}          # sid -> (qc, created_at)
+        for sid, qc, created in (NiptExtractionSample.objects
+                                 .values_list("sample_id", "qc_status", "created_at")
+                                 .order_by("sample_id", "-created_at")):
+            latest.setdefault(sid, ((qc or "").upper(), created))
+        last_retest = {}     # sid -> 最近一次 RETEST 时间
+        for sid, hist in (Sample.objects.filter(id__in=list(latest.keys()))
+                          .values_list("id", "experiment_history")):
+            for h in (hist or []):
+                if isinstance(h, dict) and h.get("action") == "RETEST":
+                    ts = parse_datetime(str(h.get("timestamp") or ""))
+                    if ts and (sid not in last_retest or ts > last_retest[sid]):
+                        last_retest[sid] = ts
+        used = []
+        for sid, (_qc, created) in latest.items():
+            waiting_retest = sid in last_retest and created and last_retest[sid] > created
+            if not waiting_retest:
+                used.append(sid)
         return (Sample.objects.filter(panel__code__in=NIPT_PANELS,
                                       status__in=["PLASMA_SEPARATED", "EXTRACTION"])
                 .exclude(id__in=used).exclude(status="REJECTED")

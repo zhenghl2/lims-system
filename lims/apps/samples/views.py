@@ -79,6 +79,21 @@ def _next_resample_vg_id(base: str) -> str:
     return f"{core}R{n}"
 
 
+def _next_sample_id() -> str:
+    """SMP-YYYYMMDD-NNNN（max+1，避免删样本后撞号）。"""
+    from datetime import date as _date
+    prefix = "SMP-%s-" % _date.today().strftime("%Y%m%d")
+    last = (Sample.objects.filter(sample_id__startswith=prefix)
+            .order_by("-sample_id").values_list("sample_id", flat=True).first())
+    seq = 1
+    if last:
+        try:
+            seq = int(last.rsplit("-", 1)[-1]) + 1
+        except (ValueError, IndexError):
+            seq = Sample.objects.filter(sample_id__startswith=prefix).count() + 1
+    return "%s%04d" % (prefix, seq)
+
+
 def _mark_resample(sample, original, save=True):
     """把样本标记为重采：retest_reason + recollected_from_vg_id + experiment_history(RECOLLECTED)。"""
     fields = []
@@ -842,40 +857,52 @@ class SampleViewSet(viewsets.ModelViewSet):
         POST /api/samples/{id}/redo/
         Body: { "reason": "文库构建失败" }  // optional
         """
+        from .qc_utils import derive_for_samples
+
         sample = Sample.objects.select_for_update().get(id=pk)
+        derived = derive_for_samples([sample.id]).get(str(sample.id), {})
+        failed_step = derived.get("failed_step") or ""
 
-        if sample.status != "REJECTED":
+        # 2026-12-08：拒收 或 有失败步骤 → 可重做（不再要求 status=REJECTED）
+        if sample.status != "REJECTED" and not failed_step:
             return Response(
-                {"error": f"当前状态为 {sample.status}，只有已拒收的样本可以重做"},
+                {"error": f"当前状态为 {sample.status}，且没有失败的实验步骤，无法重做"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        if sample.plasma_remaining <= 0:
+        if (sample.plasma_remaining or 0) <= 0:
             return Response(
-                {"error": "无剩余血浆，无法重做。请使用 recollect 进行重采"},
+                {"error": "无剩余血浆，无法重做。请使用重采"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        reason = request.data.get("reason", "") or sample.rejection_reason or ""
+        reason = (request.data.get("reason") or derived.get("failure_note")
+                  or sample.rejection_reason or "")
+        plasma_before = sample.plasma_remaining
 
-        # Calculate retest count
         current_r = 0
         if sample.retest_flag and sample.retest_flag.startswith("R"):
             try:
                 current_r = int(sample.retest_flag[1:])
             except ValueError:
                 pass
-
         new_flag = f"R{current_r + 1}"
 
-        # Append to experiment history
+        # 重做 = 从提取重来，消耗 1 管血浆
+        sample.plasma_remaining = plasma_before - 1
+
         history = list(sample.experiment_history or [])
         history.append({
             "action": "RETEST",
             "retest_flag": new_flag,
+            "failed_step": failed_step,
+            "failed_step_label": derived.get("failed_step_label") or "",
+            "failure_note": derived.get("failure_note") or "",
             "previous_rejection_reason": sample.rejection_reason,
             "retest_reason": reason,
+            "plasma_before": plasma_before,
             "plasma_remaining_at_retest": sample.plasma_remaining,
+            "deducted": 1,
             "timestamp": timezone.now().isoformat(),
         })
 
@@ -890,7 +917,10 @@ class SampleViewSet(viewsets.ModelViewSet):
             "status": "PLASMA_SEPARATED",
             "retest_flag": new_flag,
             "plasma_remaining": sample.plasma_remaining,
-            "message": f"样本已恢复为血浆已分离状态，剩余血浆 {sample.plasma_remaining} 份",
+            "deducted_plasma": 1,
+            "failed_step": failed_step,
+            "message": f"已重做（{new_flag}）：扣 1 管血浆，剩余 {sample.plasma_remaining} 份，"
+                       f"样本回到「血浆已分离」，可重新提取",
         })
 
     # =====================================================
@@ -941,6 +971,97 @@ class SampleViewSet(viewsets.ModelViewSet):
             "status": "COMPLETED",
             "vg_id": sample.vg_id,
             "message": f"样本 {sample.vg_id or sample.sample_id} 已标记为重采完成。新样本登记时请填写 recollected_from_vg_id",
+        })
+
+    @action(detail=True, methods=["post"], url_path="recollect-new")
+    @transaction.atomic
+    def recollect_new(self, request, pk=None):
+        """重采一步登记（2026-12-08）：旧样本置完成 + 自动新建重采样本。
+
+        POST /samples/{id}/recollect-new/
+        Body: { collection_date, receipt_date, reason, patient_name? }
+        """
+        from datetime import date as _date
+        from .qc_utils import derive_for_samples
+
+        old = Sample.objects.select_for_update().get(id=pk)
+        derived = derive_for_samples([old.id]).get(str(old.id), {})
+        failed_step = derived.get("failed_step") or ""
+
+        if old.status == "COMPLETED" and not failed_step:
+            return Response({"error": "样本已完成，无需重采"}, status=status.HTTP_400_BAD_REQUEST)
+
+        reason = (request.data.get("reason") or derived.get("failure_note")
+                  or old.rejection_reason or "重采")
+
+        # ① 旧样本置完成 + 审计 + 通知 CRM
+        history = list(old.experiment_history or [])
+        history.append({
+            "action": "RECOLLECTED",
+            "reason": reason,
+            "failed_step": failed_step,
+            "timestamp": timezone.now().isoformat(),
+        })
+        old.status = "COMPLETED"
+        old.rejection_reason = ""
+        old.retest_reason = reason
+        old.experiment_history = history
+        old.save()
+
+        try:
+            from lims.apps.integration.webhooks import enqueue_webhook
+            enqueue_webhook("sample.recollect", {
+                "sample_id": old.sample_id, "lims_uuid": str(old.id),
+                "vg_id": old.vg_id or "", "reason": reason,
+            })
+        except Exception:            # noqa: BLE001  通知失败不阻断重采
+            pass
+
+        # ② 新建重采样本（复制业务字段，编号/状态/日期重新生成）
+        WHITELIST = ["patient_name", "patient_id", "age", "sample_source", "test_option",
+                     "external_id", "phone", "institution_sample_id", "receipt_temp",
+                     "gestation_week", "gestational_week", "last_menstruation",
+                     "diagnosis", "remark", "collection_time"]
+        kwargs = {}
+        for name in WHITELIST:
+            try:
+                Sample._meta.get_field(name)
+            except Exception:        # noqa: BLE001
+                continue
+            kwargs[name] = getattr(old, name, None)
+
+        if not kwargs.get("collection_time"):
+            kwargs.pop("collection_time", None)
+
+        kwargs.update({
+            "sample_id": _next_sample_id(),
+            "vg_id": _next_resample_vg_id(old.vg_id) if old.vg_id else "",
+            "panel": old.panel,
+            "sample_type": old.sample_type,
+            "site": old.site,
+            "status": "REGISTERED",
+            "collection_date": request.data.get("collection_date") or str(_date.today()),
+            "receipt_date": request.data.get("receipt_date") or str(_date.today()),
+            "receipt_time": old.receipt_time or __import__("datetime").time(0, 0),
+            "recollected_from_vg_id": old.vg_id or old.sample_id,
+            "retest_reason": reason,
+            "created_by": request.user if request.user.is_authenticated else None,
+            "experiment_history": [{
+                "action": "RECOLLECTED",
+                "reason": f"重采登记（原样本 {old.sample_id}）",
+                "timestamp": timezone.now().isoformat(),
+            }],
+        })
+        if request.data.get("patient_name"):
+            kwargs["patient_name"] = request.data["patient_name"]
+
+        new = Sample.objects.create(**kwargs)
+
+        return Response({
+            "old_sample": {"id": str(old.id), "sample_id": old.sample_id, "status": old.status},
+            "new_sample": {"id": str(new.id), "sample_id": new.sample_id, "vg_id": new.vg_id,
+                           "status": new.status},
+            "message": f"已重采：新样本 {new.sample_id}（{new.vg_id or '无 VG ID'}），待收样",
         })
 
     # =====================================================
