@@ -7,6 +7,7 @@ import {
   SaveOutlined, UploadOutlined
 } from "@ant-design/icons";
 import api from "../api/client";
+import { registerTabSaver } from "../utils/niptTabSave";
 import { useTranslation } from "../i18n/useTranslation";
 import * as XLSX from "xlsx";
 
@@ -237,21 +238,49 @@ export default function NiptBioinformaticsTab({ batch, samples, onRefresh, apiBa
     }));
   }, []);
 
+  // 2026-12-08：保存必须逐样本填 QC（不填不让保存，也不能完成本步）
+  const saveOkRef = useRef(false);
+
+  const missingQc = useCallback(() => {
+    const miss: string[] = [];
+    for (const s of activeSamples as any[]) {
+      const qc = String(bioData[s.id]?.qc_status || "").trim();
+      if (!qc) miss.push(s.sample_vg_id || s.sample_id || s.id);
+    }
+    return miss;
+  }, [activeSamples, bioData]);
+
   const handleSave = async () => {
     if (!batch?.id) return;
+    const miss = missingQc();
+    if (miss.length) {
+      saveOkRef.current = false;
+      message.warning(`还有 ${miss.length} 个样本未填写 QC：${miss.slice(0, 8).join("、")}${miss.length > 8 ? " …" : ""}`, 6);
+      return;
+    }
     setSaving(true);
     try {
       await api.post(`${apiBase}/${batch.id}/save_bioinformatics/`, {
         bioinformatics_data: bioData,
       });
+      saveOkRef.current = true;
       message.success(t("nipt.bioinformatics.saved"));
       onRefresh();
     } catch (e: any) {
-      message.error(e?.response?.data?.detail || t("nipt.bioinformatics.saveFailed"));
+      saveOkRef.current = false;
+      message.error(e?.response?.data?.detail || e?.response?.data?.error || t("nipt.bioinformatics.saveFailed"));
     } finally {
       setSaving(false);
     }
   };
+
+  // 「完成本步」前会 runTabSave()，必须注册，否则未保存的 QC/结果直接丢
+  const saveFnRef = useRef(handleSave);
+  saveFnRef.current = handleSave;
+  useEffect(() => {
+    registerTabSaver(async () => { await saveFnRef.current(); return saveOkRef.current; });
+    return () => registerTabSaver(null);
+  }, []);
 
   // Excel/CSV import: parse CHIP6972-style merged results file
   const handleImportExcel = (e: React.ChangeEvent<HTMLInputElement>) => {

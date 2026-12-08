@@ -229,7 +229,8 @@ class _StepBatchViewSet(viewsets.GenericViewSet,
         if hasattr(batch, "extraction_data"):
             self._sync_wells_from_plate_layout(batch)
 
-        self._apply_row_payload(batch, payload)
+        # 2026-12-08：保存只写批次 JSON（结果），不落样本行、不进下一步；
+        # 行的同步与报告生成统一放到「完成本步」。
         self._apply_sample_results(batch, payload.get("sample_results") or {})
         return Response(self.detail_serializer_class(batch).data)
 
@@ -386,7 +387,9 @@ class _StepBatchViewSet(viewsets.GenericViewSet,
                     status=status.HTTP_400_BAD_REQUEST)
         with transaction.atomic():
             # 2026-10-21：兜底 —— 未判 QC 的样本按「通过」处理（前端 pass 是默认值不落库）
-            batch.samples.filter(qc_status="").update(qc_status="PASS")
+            # 2026-12-08：生信不再兜底 —— 必须逐样本填 QC，由 complete 前置校验拦截
+            if getattr(self, "COMPLETE_STATUS", "") != "BIOINFORMATICS":
+                batch.samples.filter(qc_status="").update(qc_status="PASS")
             batch.status = "COMPLETED"
             batch.save(update_fields=["status", "updated_at"])
             moved = _advance_sample_status(
@@ -833,6 +836,36 @@ class NiptBioinformaticsViewSet(_ChainStepMixin, _StepBatchViewSet):
     @action(detail=True, methods=["post"], url_path="save_bioinformatics")
     def save_bioinformatics(self, request, pk=None):
         return self._save_data(request)
+
+    def _missing_qc(self, batch):
+        """返回未填 QC 的样本标识（VG ID / 样本号），空列表 = 全部已填。"""
+        data = batch.bioinformatics_data or {}
+        missing = []
+        for r in batch.samples.select_related("sample"):
+            entry = data.get(str(r.id)) or {}
+            qc = str(entry.get("qc_status") or entry.get("qc") or r.qc_status or "").strip()
+            if not qc:
+                missing.append(r.sample.vg_id or r.sample.sample_id)
+        return missing
+
+    @action(detail=True, methods=["post"])
+    def complete(self, request, pk=None):
+        """2026-12-08：完成前必须每行都有 QC；完成时才把结果落到样本行。
+
+        覆写基类 complete 必须重新加 @action：DRF 是在被装饰的方法上注册路由的，
+        子类覆写却不加装饰器 → 该动作整个 404。
+        """
+        batch = self.get_object()
+        if batch.status != "COMPLETED":
+            missing = self._missing_qc(batch)
+            if missing:
+                return Response(
+                    {"error": "还有 %d 个样本未填写 QC，不能完成：%s"
+                              % (len(missing), "、".join(missing[:10])),
+                     "missing": missing},
+                    status=status.HTTP_400_BAD_REQUEST)
+            self._apply_row_payload(batch, batch.bioinformatics_data or {})
+        return super().complete(request, pk=pk)
 
     def _apply_row_payload(self, batch, payload):
         """2026-12-08：bioinformatics_data 按「样本行 id」存结果 → 同步到行。
