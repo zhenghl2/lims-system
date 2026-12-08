@@ -1401,6 +1401,15 @@ export default function Cases() {
             c.sample_status !== "REJECTED" &&
             c.workflow_stage !== "COMPLETED"
           );
+          // 2026-12-08：预览与后端一致 —— 案例内第一个未被占用的 _Tn（不是只看本条链）
+          const _ptBase = (redoTarget.testSampleId || "").replace(/(_R\d+|_T\d+)$/, "");
+          const _ptUsed = new Set(
+            ((selectedCase?.case_samples || []) as any[]).map((c) => c.test_sample_id).filter(Boolean) as string[]
+          );
+          let _ptN = 1;
+          while (_ptUsed.has(`${_ptBase}_T${_ptN}`)) _ptN += 1;
+          const ptPreview = `${_ptBase}_T${_ptN}`;
+
           const stageLabels: Record<string, string> = {
             REGISTERED: "已登记", RECEIVED: "已签收", PRE_PROCESSING: "前处理",
             EXTRACTION: "提取", LIBRARY_PREP: "建库", POOLING: "Pooling",
@@ -1442,7 +1451,9 @@ export default function Cases() {
                     {label:"水瓶 BOTTLE",value:"BOTTLE"},
                   ]} />
               </p>
-              <p>新PT编号预览: <Text code>{redoTarget.testSampleId?.replace(/(_R\d+|_T\d+)$/, "")}_T{Math.max(1, ((selectedCase?.case_samples || []).filter((c:any) => c.redo_of === redoTarget.csId).length) + 1)}</Text></p>
+              <p>新PT编号预览: <Text code>{ptPreview}</Text>{" "}
+                <Text type="secondary" style={{ fontSize: 11 }}>（案例内自动避开已占用编号）</Text>
+              </p>
               {siblings.length > 0 && (
                 <div style={{ marginTop: 8, padding: 8, background: "#f6ffed", border: "1px solid #b7eb8f", borderRadius: 4 }}>
                   <Text strong style={{ fontSize: 12 }}>或用该男性的其他样本做（点击"激活"进入前处理待做）：</Text>

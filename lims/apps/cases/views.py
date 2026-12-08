@@ -1876,7 +1876,14 @@ class CaseViewSet(viewsets.ModelViewSet):
         
         max_n = CaseSample.objects.filter(redo_of=original_cs).aggregate(m=Max("redo_count"))["m"]
         next_n = (max_n or 0) + 1
-        
+
+        # 2026-12-08：next_n 是按「本条父样本链」数的，同一案例里另一条样本链可能已占用了
+        # -REDO-T1，直接 create 会撞 samples_barcode_key（实测 500）。这里按案例号查重递增。
+        _seq = next_n
+        while Sample.objects.filter(sample_id="%s-REDO-T%d" % (case.case_number, _seq)).exists():
+            _seq += 1
+        next_n = _seq
+
         with transaction.atomic():
             new_sample = Sample.objects.create(
                 sample_id=f"{case.case_number}-REDO-T{next_n}",
@@ -1909,6 +1916,11 @@ class CaseViewSet(viewsets.ModelViewSet):
                 _tn += 1
                 _cand = case.generate_test_sample_id(
                     new_cs, resample_num=original_cs.resample_number, redo_num=_tn)
+                # 2026-12-08：PT 号被占用而递增时，条码同步递增，保持 PT_Tn 与 REDO-Tn 一致
+                _sid = "%s-REDO-T%d" % (case.case_number, _tn)
+                if not Sample.objects.filter(sample_id=_sid).exclude(id=new_sample.id).exists():
+                    new_sample.sample_id = _sid
+                    new_sample.save(update_fields=["sample_id"])
             new_cs.redo_count = _tn
             new_cs.test_sample_id = _cand
             new_cs.save(update_fields=["test_sample_id", "redo_count"])
