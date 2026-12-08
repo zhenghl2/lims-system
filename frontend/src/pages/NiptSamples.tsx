@@ -5,6 +5,7 @@ import { Upload } from "antd";
 import * as XLSX from "xlsx";
 import dayjs from "dayjs";
 import { samplesApi } from "../api";
+import SampleTimelineModal from "../components/SampleTimelineModal";
 import { useTranslation } from "../i18n/useTranslation";
 
 const { Title, Text } = Typography;
@@ -242,11 +243,11 @@ export default function NiptSamples() {
     } },
 
 
-    { key: "actions", title: "", width: 180, fixed: "right" as const,
+    { key: "actions", title: "", width: 290, fixed: "right" as const,
       render: (_: any, record: any) => (
         <Space size={2} wrap>
           {/* 🆕 重做：有剩余血浆 → 复用血浆重新排队 */}
-          {record.status === "REJECTED" && record.plasma_remaining > 0 && (
+          {(record.status === "REJECTED" || !!record.failed_step) && record.plasma_remaining > 0 && (
             <Popconfirm
               title={<div style={{ maxWidth: 260 }}><div>确认重做此样本？</div><div style={{ fontSize: 12, color: "#666", marginTop: 6 }}>剩余血浆: <b>{record.plasma_remaining}</b> 份<br/>失败原因: {record.rejection_reason}</div></div>}
               onConfirm={() => handleRedo(record.id)}
@@ -256,7 +257,7 @@ export default function NiptSamples() {
             </Popconfirm>
           )}
           {/* 🆕 重采 */}
-          {record.status === "REJECTED" && (
+          {(record.status === "REJECTED" || !!record.failed_step) && (
             <Popconfirm
               title={<div style={{ maxWidth: 260 }}><div>确认重采？</div><div style={{ fontSize: 12, color: "#666", marginTop: 6 }}>失败原因: {record.rejection_reason}<br/>剩余血浆: {record.plasma_remaining ?? "-"} 份<br/>样本将标记为完成</div></div>}
               onConfirm={() => handleRecollect(record.id)}
@@ -265,6 +266,16 @@ export default function NiptSamples() {
               <Button size="small" style={{ borderColor: "#722ed1", color: "#722ed1" }}>🩸 重采</Button>
             </Popconfirm>
           )}
+
+          {/* 🆕 实验记录：各步批次/QC/操作人 + 失败时重做/重采（2026-12-08） */}
+          <Button
+            size="small"
+            danger={!!record.failed_step}
+            type={record.failed_step ? "primary" : "default"}
+            onClick={() => setTimelineId(record.id)}
+          >
+            📋 {record.failed_step ? `实验记录 · ${record.failed_step_label || record.failed_step}失败` : "实验记录"}
+          </Button>
 
           <Popconfirm title={t("nipt.samples.delete")} onConfirm={() => handleDelete(record.id)}>
             <Button size="small" danger icon={<DeleteOutlined />} />
@@ -637,6 +648,9 @@ export default function NiptSamples() {
     try { await samplesApi.update(id, { [field]: value }); } catch { message.error("Save failed"); }
   };
 
+  // 2026-12-08：实验记录弹窗
+  const [timelineId, setTimelineId] = useState("");
+
   const handleRedo = async (id: string) => {
     try {
       const res = await samplesApi.redo(id, {});
@@ -968,6 +982,14 @@ export default function NiptSamples() {
           </div>
         )}
       </Modal>
+
+      <SampleTimelineModal
+        open={!!timelineId}
+        sampleId={timelineId}
+        onClose={() => setTimelineId("")}
+        onRedo={(id) => { setTimelineId(""); handleRedo(id); }}
+        onRecollect={(id) => { setTimelineId(""); handleRecollect(id); }}
+      />
     </div>
   );
 }

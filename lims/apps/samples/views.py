@@ -169,6 +169,12 @@ class SampleViewSet(viewsets.ModelViewSet):
             return self.get_paginated_response(ser.data)
         return Response(ser.data)
 
+    @action(detail=True, methods=["get"], url_path="experiment-timeline")
+    def experiment_timeline(self, request, pk=None):
+        """样本完整实验记录（各步批次/QC/操作人/时间 + 历史事件 + 可否重做重采）"""
+        from .qc_utils import build_timeline
+        return Response(build_timeline(self.get_object()))
+
     def retrieve(self, request, *args, **kwargs):
         from .qc_utils import derive_for_samples
         inst = self.get_object()

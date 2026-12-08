@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { usePermissions } from "../../hooks/usePermissions";
 import {
-  Alert, Button, Card, Empty, Input, Modal, Popconfirm, Select, Space, Spin, Switch,
-  Tag, Tooltip, Typography, message,
+  Alert, Button, Card, Divider, Empty, Input, Modal, Popconfirm, Select, Space, Spin,
+  Switch, Tag, Tooltip, Typography, message,
 } from "antd";
 import {
   DeleteOutlined, LockFilled, PlusOutlined, ReloadOutlined,
@@ -9,10 +10,10 @@ import {
 } from "@ant-design/icons";
 
 import userManagementApi, {
-  ModuleCatalog, Role, RoleModulePerm,
+  ModuleCatalog, Role, RoleMember, RoleModulePerm,
 } from "../../api/userManagement";
 
-const { Paragraph } = Typography;
+const { Paragraph, Text } = Typography;
 
 type PermMap = Record<string, RoleModulePerm>;
 
@@ -24,6 +25,9 @@ const GROUP_COLOR: Record<string, string> = {
 const emptyPerm = (): RoleModulePerm => ({ view: false, edit: false });
 
 export default function RolePermission() {
+  // 角色权限属于 users 模块，无 edit 权限则不能改配置
+  const { canEdit } = usePermissions();
+  const canManage = canEdit("users");
   const [catalog, setCatalog] = useState<ModuleCatalog | null>(null);
   const [roles, setRoles] = useState<Role[]>([]);
   const [adminNote, setAdminNote] = useState("");
@@ -35,6 +39,10 @@ export default function RolePermission() {
   const [draftName, setDraftName] = useState("");
   const [draftDesc, setDraftDesc] = useState("");
   const [dirty, setDirty] = useState(false);
+
+  // 角色成员
+  const [members, setMembers] = useState<RoleMember[]>([]);
+  const [memberBusy, setMemberBusy] = useState(false);
 
   // 新建角色
   const [createOpen, setCreateOpen] = useState(false);
@@ -73,6 +81,33 @@ export default function RolePermission() {
   }, []);
 
   useEffect(() => { loadCatalog(); loadRoles(); }, [loadCatalog, loadRoles]);
+
+  const loadMembers = useCallback(async (roleId: string | null) => {
+    if (!roleId) { setMembers([]); return; }
+    try {
+      const { data } = await userManagementApi.roles.users(roleId);
+      setMembers(data.results ?? []);
+    } catch {
+      setMembers([]); // 成员列表失败不影响权限矩阵
+    }
+  }, []);
+
+  useEffect(() => { loadMembers(selectedId); }, [selectedId, loadMembers]);
+
+  const doRemoveMember = async (m: RoleMember) => {
+    if (!selected) return;
+    setMemberBusy(true);
+    try {
+      await userManagementApi.userRoles.remove(m.user_id, m.assignment_id);
+      message.success(`已移除 ${m.full_name} 的「${selected.name}」角色`);
+      await loadMembers(selectedId);
+      loadRoles(); // 同步 user_count（决定该角色能否删除）
+    } catch (e: any) {
+      message.error(e?.response?.data?.error || "移除失败");
+    } finally {
+      setMemberBusy(false);
+    }
+  };
 
   // 选中角色变化 → 重置草稿
   useEffect(() => {
@@ -225,7 +260,8 @@ export default function RolePermission() {
         }
       >
         <Button
-          type="primary" block icon={<PlusOutlined />}
+          type="primary" block icon={<PlusOutlined />} disabled={!canManage}
+          title={!canManage ? "无编辑权限，请联系管理员" : undefined}
           style={{
             marginBottom: 8, fontWeight: 600,
             background: "linear-gradient(135deg,#1677ff,#003eb3)",
@@ -307,7 +343,8 @@ export default function RolePermission() {
                 </Button>
                 <Button
                   type="primary" icon={<SaveOutlined />} size="small"
-                  loading={saving} disabled={!dirty} onClick={save}
+                  loading={saving} disabled={!dirty || !canManage} onClick={save}
+                  title={!canManage ? "无编辑权限，请联系管理员" : undefined}
                   style={{
                     fontWeight: 600,
                     background: dirty ? "linear-gradient(135deg,#52c41a,#237804)" : undefined,
@@ -324,7 +361,8 @@ export default function RolePermission() {
                     onConfirm={() => doDelete(selected)}
                   >
                     <Button danger size="small" icon={<DeleteOutlined />}
-                      disabled={selected.user_count > 0}>删除</Button>
+                      disabled={selected.user_count > 0 || !canManage}
+                      title={!canManage ? "无编辑权限，请联系管理员" : undefined}>删除</Button>
                   </Popconfirm>
                 )}
               </Space>
@@ -431,6 +469,31 @@ export default function RolePermission() {
             <Paragraph type="secondary" style={{ marginTop: 10, marginBottom: 0, fontSize: 12 }}>
               规则：勾选<b>编辑</b>会自动勾选<b>查看</b>；取消<b>查看</b>会同时取消<b>编辑</b>。
               未勾选的模块视为无权限（默认拒绝）。
+            </Paragraph>
+
+            <Divider orientation="left" style={{ margin: "14px 0 10px" }}>
+              角色成员（{members.length}）
+            </Divider>
+            {members.length ? (
+              <Space size={[6, 6]} wrap>
+                {members.map((m) => (
+                  <Tag
+                    key={m.assignment_id}
+                    closable={canManage && !memberBusy}
+                    onClose={(e) => { e.preventDefault(); doRemoveMember(m); }}
+                  >
+                    {m.full_name}
+                    <span style={{ fontSize: 11, opacity: 0.72, marginLeft: 6 }}>
+                      {m.username}{m.site ? ` · ${m.site}` : ""}
+                    </span>
+                  </Tag>
+                ))}
+              </Space>
+            ) : (
+              <Text type="secondary" style={{ fontSize: 12 }}>该角色暂无用户</Text>
+            )}
+            <Paragraph type="secondary" style={{ marginTop: 8, marginBottom: 0, fontSize: 12 }}>
+              新增成员在「账号管理」页的账号抽屉里分配；这里点标签上的 × 可直接移除绑定。
             </Paragraph>
           </Card>
         )}

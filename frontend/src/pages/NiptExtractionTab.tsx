@@ -757,9 +757,8 @@ export default function NiptExtractionTab({ batch, samples, onRefresh, apiBase =
           beforeUpload={beforeUpload}
           onRemove={(f) => removePhoto(f.uid)}
           accept="image/*"
-          maxCount={6}
         >
-          {photos.length < 6 && <div><PlusOutlined /><div style={{ marginTop: 8, fontSize: 12 }}>拍照/上传</div></div>}
+          <div><PlusOutlined /><div style={{ marginTop: 8, fontSize: 12 }}>拍照/上传</div></div>
         </Upload>
       </Card>
 

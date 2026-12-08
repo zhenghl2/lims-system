@@ -30,6 +30,18 @@ export interface SalesApplication {
   matched_note: string;
   created_at: string;
   updated_at: string;
+  // ── 详情接口独有（列表接口不返回）──
+  created_user_username?: string | null;
+  created_user_name?: string | null;
+  initial_password_shown_at?: string | null;
+  audit_trail?: SalesApplicationAudit[];
+}
+
+export interface SalesApplicationAudit {
+  action: string;
+  user_email: string;
+  timestamp: string;
+  changes: Record<string, unknown>;
 }
 
 export interface SalesApplicationStats {
@@ -171,6 +183,17 @@ export interface ModuleCatalog {
   templates: Record<string, RoleTemplate>;
 }
 
+export interface RoleMember {
+  assignment_id: string;
+  user_id: string;
+  username: string;
+  full_name: string;
+  employee_id: string;
+  site: string | null;
+  granted_at: string;
+  expires_at: string | null;
+}
+
 export interface UserRoleAssignment {
   assignment_id: string;
   role_id: string;
@@ -190,6 +213,8 @@ export interface MyPermissions {
   source: string;
   role_count?: number;
   note?: string;
+  /** 后端开关：true 时前端按权限收口菜单/按钮 */
+  enforce_ui?: boolean;
 }
 
 export const userManagementApi = {
@@ -241,7 +266,7 @@ export const userManagementApi = {
     remove: (id: string) =>
       api.delete<{ status: string; name: string }>(`/user-management/roles/${id}/`),
     users: (id: string) =>
-      api.get<{ role: unknown; count: number; results: unknown[] }>(
+      api.get<{ role: unknown; count: number; results: RoleMember[] }>(
         `/user-management/roles/${id}/users/`),
   },
 

@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ConfigProvider, theme, Tabs } from "antd";
 import { useEffect, lazy, Suspense, useMemo } from "react";
 import { useAuthStore } from "./store/auth";
+import { usePermStore } from "./store/permissions";
 import AppRouter from "./pages/AppRouter";
 import enUS from "antd/locale/en_US";
 import zhCN from "antd/locale/zh_CN";
@@ -47,6 +48,16 @@ function AppContent() {
   const location = useLocation();
   const user = useAuthStore(s => s.user);
   const initialized = useAuthStore(s => s.initialized);
+  const accessToken = useAuthStore(s => s.accessToken);
+
+  // ── P0-2 权限加载：登录态变化即重取，登出清空 ──
+  const permLoaded = usePermStore(s => s.loaded);
+  const loadPerms = usePermStore(s => s.load);
+  const resetPerms = usePermStore(s => s.reset);
+  useEffect(() => {
+    if (accessToken) loadPerms();
+    else resetPerms();
+  }, [accessToken, loadPerms, resetPerms]);
 
   // Compute available tabs based on allowed_panels
   const availableTabs = useMemo(() => {
@@ -85,6 +96,15 @@ function AppContent() {
       window.location.href = TAB_REDIRECTS[availableTabs[0]] || "/";
     }
   }, [initialized, availableTabs, urlTab]);
+
+  // 已登录但权限未就绪 → 先别渲染菜单，避免「全量闪现再收敛」
+  if (initialized && accessToken && !permLoaded) {
+    return (
+      <div style={{ display: "flex", justifyContent: "center", alignItems: "center", minHeight: "60vh" }}>
+        加载权限中…
+      </div>
+    );
+  }
 
   return (
     <div style={{ minHeight: "100vh" }}>

@@ -77,6 +77,11 @@ import {
 
 
 import { useAuthStore } from "../store/auth";
+// ── P0-2 角色权限（菜单/路由可见性）──
+import { usePermissions } from "../hooks/usePermissions";
+import { moduleForPath } from "../config/moduleRoutes";
+import { filterMenu } from "../utils/menuFilter";
+import NoAccess from "../pages/NoAccess";
 import { niptPendingApi } from "../api";
 
 
@@ -132,6 +137,7 @@ export default function DashboardLayout({ children, header }: Props) {
 
 
   const { user, logout } = useAuthStore();
+  const { canView } = usePermissions();
 
 
 
@@ -469,7 +475,7 @@ export default function DashboardLayout({ children, header }: Props) {
 
 
 
-          items={menuItems.map((item) => {
+          items={filterMenu(menuItems, canView).map((item) => {
 
 
 
@@ -898,7 +904,10 @@ export default function DashboardLayout({ children, header }: Props) {
 
 
 
-          {children}
+          {(() => {
+            const m = moduleForPath(location.pathname);
+            return m && !canView(m) ? <NoAccess module={m} /> : children;
+          })()}
 
 
 

@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { usePermissions } from "../../hooks/usePermissions";
 import {
   Badge, Button, Card, Descriptions, Divider, Drawer, Empty, Form, Input,
   Modal, Popconfirm, Select, Space, Table, Tag, Tooltip, Typography, message,
 } from "antd";
 import {
-  CopyOutlined, KeyOutlined, LockOutlined, ReloadOutlined, SaveOutlined,
+  CopyOutlined, KeyOutlined, LockOutlined, PlusOutlined, ReloadOutlined, SaveOutlined,
   SearchOutlined, SettingOutlined, UnlockOutlined,
 } from "@ant-design/icons";
 import type { ColumnsType } from "antd/es/table";
 
-import userManagementApi, { ManagedUser, UserManageStats } from "../../api/userManagement";
+import userManagementApi, {
+  ManagedUser, Role, RoleAssignment, UserManageStats,
+} from "../../api/userManagement";
 
 const { Text, Paragraph } = Typography;
 
@@ -42,6 +45,9 @@ const SOURCE_COLOR: Record<string, string> = {
 };
 
 export default function AccountManage() {
+  // 账号管理属于 users 模块，无 edit 权限则写操作按钮禁用
+  const { canEdit } = usePermissions();
+  const canManage = canEdit("users");
   const [status, setStatus] = useState("");
   const [site, setSite] = useState("");
   const [role, setRole] = useState("");
@@ -59,6 +65,11 @@ export default function AccountManage() {
   // 抽屉
   const [drawerUser, setDrawerUser] = useState<ManagedUser | null>(null);
   const [saving, setSaving] = useState(false);
+
+  // ── 角色分配（P0-1）──
+  const [roleCatalog, setRoleCatalog] = useState<Role[]>([]);
+  const [newRoleId, setNewRoleId] = useState<string | undefined>(undefined);
+  const [roleBusy, setRoleBusy] = useState(false);
   const [form] = Form.useForm();
   const [pwdResult, setPwdResult] = useState<null | {
     username: string; employee_id: string; password: string; notice: string;
@@ -93,8 +104,64 @@ export default function AccountManage() {
   useEffect(() => { loadStats(); }, [loadStats]);
   useEffect(() => { loadList(); }, [loadList]);
 
+  const loadRoleCatalog = useCallback(async () => {
+    try {
+      const { data } = await userManagementApi.roles.list();
+      setRoleCatalog(data.results ?? []);
+    } catch { /* 角色清单失败不阻塞账号管理 */ }
+  }, []);
+  useEffect(() => { loadRoleCatalog(); }, [loadRoleCatalog]);
+
+  /** 分配/移除后重取抽屉用户，保证角色标签与列表列同步 */
+  const refreshDrawerUser = async (id: string) => {
+    try {
+      const { data } = await userManagementApi.accounts.detail(id);
+      setDrawerUser(data);
+    } catch { /* 保持旧数据 */ }
+  };
+
+  const doAssignRole = async () => {
+    if (!drawerUser || !newRoleId) return;
+    setRoleBusy(true);
+    try {
+      const { data } = await userManagementApi.userRoles.assign(drawerUser.id, newRoleId);
+      message.success(data.message || "角色已分配");
+      setNewRoleId(undefined);
+      await refreshDrawerUser(drawerUser.id);
+      loadList(); loadStats();
+    } catch (e: any) {
+      message.error(e?.response?.data?.error || "分配失败");
+    } finally {
+      setRoleBusy(false);
+    }
+  };
+
+  const doRemoveRole = async (r: RoleAssignment) => {
+    if (!drawerUser) return;
+    setRoleBusy(true);
+    try {
+      const { data } = await userManagementApi.userRoles.remove(drawerUser.id, r.assignment_id);
+      message.success(`已移除角色「${data.role_name || r.name}」`);
+      await refreshDrawerUser(drawerUser.id);
+      loadList(); loadStats();
+    } catch (e: any) {
+      // 自我保护：不能移除自己最后一个角色（后端 409）
+      message.error(e?.response?.data?.error || "移除失败");
+    } finally {
+      setRoleBusy(false);
+    }
+  };
+
+  const availableRoleOptions = useMemo(() => {
+    const owned = new Set((drawerUser?.roles || []).map((r) => r.name));
+    return roleCatalog
+      .filter((r) => !owned.has(r.name))
+      .map((r) => ({ value: r.id, label: `${r.name}（${r.user_count} 人）` }));
+  }, [roleCatalog, drawerUser]);
+
   const openDrawer = (u: ManagedUser) => {
     setDrawerUser(u);
+    setNewRoleId(undefined);
     form.setFieldsValue({
       first_name: u.first_name,
       last_name: u.last_name,
@@ -331,6 +398,7 @@ export default function AccountManage() {
         extra={drawerUser && (
           <Button
             type="primary" icon={<SaveOutlined />} loading={saving}
+            disabled={!canManage} title={!canManage ? "无编辑权限，请联系管理员" : undefined}
             style={{ background: "linear-gradient(135deg,#1677ff,#003eb3)", borderColor: "#003eb3" }}
             onClick={submitEdit}
           >保存修改</Button>
@@ -392,34 +460,64 @@ export default function AccountManage() {
               账号（登录名）、工号、超管权限不可通过此页面修改 —— 这三项涉及登录与权限边界，需走专门流程。
             </Paragraph>
 
-            <Divider orientation="left" style={{ margin: "8px 0 12px" }}>角色</Divider>
-            {drawerUser.roles?.length ? (
-              drawerUser.roles.map((r) => (
-                <div key={r.assignment_id} style={{ marginBottom: 6 }}>
-                  <Tag color="geekblue">{r.name}</Tag>
-                  <Text type="secondary" style={{ fontSize: 12 }}>
-                    {r.site || "全局"}
-                    {r.expires_at ? ` · 至 ${fmtTime(r.expires_at)}` : ""}
-                  </Text>
-                </div>
-              ))
+            <Divider orientation="left" style={{ margin: "8px 0 12px" }}>角色与权限</Divider>
+            {drawerUser.is_superuser ? (
+              <Paragraph type="secondary" style={{ fontSize: 12 }}>
+                超级管理员的权限由系统固定（全部模块），不依赖角色分配。
+              </Paragraph>
             ) : (
-              <Text type="secondary">该账号暂无角色分配</Text>
+              <>
+                {drawerUser.roles?.length ? (
+                  <Space size={[6, 6]} wrap>
+                    {drawerUser.roles.map((r) => (
+                      <Tag
+                        key={r.assignment_id} color="geekblue"
+                        closable={canManage && !roleBusy}
+                        onClose={(e) => { e.preventDefault(); doRemoveRole(r); }}
+                      >
+                        {r.name}
+                        <span style={{ fontSize: 11, opacity: 0.72, marginLeft: 6 }}>
+                          {r.site || "全局"}{r.expires_at ? ` · 至 ${fmtTime(r.expires_at)}` : ""}
+                        </span>
+                      </Tag>
+                    ))}
+                  </Space>
+                ) : (
+                  <Text type="secondary">该账号暂无角色分配</Text>
+                )}
+
+                {canManage && (
+                  <Space.Compact style={{ width: "100%", marginTop: 10 }}>
+                    <Select
+                      style={{ flex: 1 }} showSearch optionFilterProp="label"
+                      placeholder="选择要分配的角色"
+                      value={newRoleId} onChange={setNewRoleId}
+                      options={availableRoleOptions}
+                      notFoundContent="没有可分配的角色"
+                    />
+                    <Button type="primary" icon={<PlusOutlined />} loading={roleBusy}
+                      disabled={!newRoleId} onClick={doAssignRole}>分配</Button>
+                  </Space.Compact>
+                )}
+                <Paragraph type="secondary" style={{ fontSize: 12, marginTop: 8 }}>
+                  角色决定该账号能「看」和「改」哪些模块，模块权限矩阵在「角色权限」页配置。
+                  点标签上的 × 可直接移除；被移除者刷新页面后菜单同步变化。
+                </Paragraph>
+              </>
             )}
-            <Paragraph type="secondary" style={{ fontSize: 12, marginTop: 8 }}>
-              角色的分配与调整在「角色权限」页（阶段 3）实现。
-            </Paragraph>
 
             <Divider orientation="left" style={{ margin: "8px 0 12px" }}>账号操作</Divider>
             <Space direction="vertical" style={{ width: "100%" }} size={8}>
-              <Button block icon={<KeyOutlined />}
+              <Button block icon={<KeyOutlined />} disabled={!canManage}
+                title={!canManage ? "无编辑权限，请联系管理员" : undefined}
                 style={{ border: "1px solid #fa8c16", color: "#d46b08", fontWeight: 600 }}
                 onClick={() => doResetPwd(drawerUser)}>
                 重置密码（生成新密码，一次性显示）
               </Button>
 
               {drawerUser.mfa_enabled && (
-                <Button block icon={<UnlockOutlined />}
+                <Button block icon={<UnlockOutlined />} disabled={!canManage}
+                  title={!canManage ? "无编辑权限，请联系管理员" : undefined}
                   style={{ border: "1px solid #1677ff", color: "#0958d9", fontWeight: 600 }}
                   onClick={() => doUnlockMfa(drawerUser)}>
                   关闭两步验证（MFA）
@@ -434,7 +532,8 @@ export default function AccountManage() {
                 okText="确认" cancelText="取消"
                 onConfirm={() => doToggle(drawerUser)}
               >
-                <Button block danger={drawerUser.is_active}
+                <Button block danger={drawerUser.is_active} disabled={!canManage}
+                  title={!canManage ? "无编辑权限，请联系管理员" : undefined}
                   icon={<LockOutlined />}
                   style={drawerUser.is_active
                     ? { border: "1px solid #ff4d4f", color: "#cf1322", fontWeight: 600 }

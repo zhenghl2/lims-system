@@ -93,3 +93,92 @@ def derive_for_samples(sample_ids) -> dict:
         pass
 
     return out
+
+
+def build_timeline(sample) -> dict:
+    """单个样本的完整实验记录（弹窗用）。只读，不写库。"""
+    from lims.apps.plasma_separation.models import PlasmaSeparationSample
+
+    steps = []
+
+    # 血浆分离
+    for r in (PlasmaSeparationSample.objects.filter(sample=sample)
+              .select_related("batch", "batch__operator")
+              .order_by("batch__experiment_date", "batch__experiment_time")):
+        b = r.batch
+        at = None
+        try:
+            from datetime import datetime
+            at = datetime.combine(b.experiment_date, b.experiment_time).isoformat()
+        except Exception:                    # noqa: BLE001
+            at = None
+        steps.append({
+            "step": "PLASMA_SEPARATED", "label": STEP_LABELS["PLASMA_SEPARATED"],
+            "attempt": 1, "batch": b.batch_number, "batch_status": b.status,
+            "status": r.qc_result, "qc_status": r.qc_result,
+            "qc_note": r.qc_reason or r.notes or "",
+            "operator": getattr(b.operator, "username", "") or "",
+            "at": at, "created_at": at,
+            "is_qc": False, "is_failure": r.qc_result == "FAIL",
+            "well": "", "extra": "血浆 %s 份" % r.plasma_count,
+        })
+
+    for code, M in _step_defs():
+        attempt = 0
+        for r in (M.objects.filter(sample=sample).select_related("batch")
+                  .order_by("created_at")):
+            attempt += 1
+            qc = (r.qc_status or "").upper()
+            failed = qc == "FAIL"
+            if code == "BIOINFO" and not failed and r.processed_at and qc != "PASS":
+                failed = True
+            extra = ""
+            if r.is_qc:
+                extra = "质控样本"
+            elif r.well_position:
+                extra = "孔位 %s" % r.well_position
+            steps.append({
+                "step": code, "label": STEP_LABELS.get(code, code),
+                "attempt": attempt, "batch": r.batch.batch_number if r.batch else "",
+                "batch_status": r.batch.status if r.batch else "",
+                "status": r.status, "qc_status": r.qc_status or "",
+                "qc_note": r.qc_note or "", "operator": r.operator or "",
+                "at": (r.processed_at or r.created_at).isoformat() if (r.processed_at or r.created_at) else None,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+                "is_qc": bool(r.is_qc), "is_failure": failed,
+                "well": r.well_position or "", "extra": extra,
+            })
+
+    d = derive_for_samples([sample.id]).get(str(sample.id), {})
+    failed = d.get("failed_step") or ""
+    status = getattr(sample, "status", "") or ""
+    rejected = status == "REJECTED"
+    remaining = getattr(sample, "plasma_remaining", 0) or 0
+
+    return {
+        "sample": {
+            "id": str(sample.id),
+            "sample_id": sample.sample_id,
+            "vg_id": sample.vg_id or "",
+            "patient_name": getattr(sample, "patient_name", "") or "",
+            "sample_source": getattr(sample, "sample_source", "") or "",
+            "panel": getattr(getattr(sample, "panel", None), "code", "") or "",
+            "status": status,
+            "status_display": getattr(sample, "get_status_display", lambda: status)(),
+            "derived_stage": d.get("current_stage") or "",
+            "derived_stage_label": d.get("stage_label") or "",
+            "failed_step": failed,
+            "failed_step_label": d.get("failed_step_label") or "",
+            "failure_note": d.get("failure_note") or "",
+            "failure_at": d.get("failure_at").isoformat() if d.get("failure_at") else None,
+            "plasma_remaining": remaining,
+            "retest_flag": getattr(sample, "retest_flag", "") or "",
+            "rejection_reason": getattr(sample, "rejection_reason", "") or "",
+            "recollected_from_vg_id": getattr(sample, "recollected_from_vg_id", "") or "",
+        },
+        "steps": steps,
+        "history": (getattr(sample, "experiment_history", None) or [])[::-1],
+        "can_redo": bool(failed or rejected) and remaining > 0,
+        "can_recollect": bool(failed or rejected),
+        "redo_blocked_reason": "" if remaining > 0 else "剩余血浆为 0，无法重做，请走重采",
+    }

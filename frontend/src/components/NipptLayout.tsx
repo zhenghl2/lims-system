@@ -11,6 +11,11 @@ import {
   UserOutlined, LogoutOutlined, SettingOutlined,
 } from "@ant-design/icons";
 import { useAuthStore } from "../store/auth";
+// ── P0-2 角色权限（菜单/路由可见性）──
+import { usePermissions } from "../hooks/usePermissions";
+import { moduleForPath } from "../config/moduleRoutes";
+import { filterMenu } from "../utils/menuFilter";
+import NoAccess from "../pages/NoAccess";
 const { Sider, Header, Content, Footer } = Layout;
 const { Text } = Typography;
 
@@ -36,6 +41,7 @@ interface Props {
 
 export default function NipptLayout({ children, header }: Props) {
   const { user, logout } = useAuthStore();
+  const { canView } = usePermissions();
   const [collapsed, setCollapsed] = useState(false);
   const location = useLocation();
   const { token } = antdTheme.useToken();
@@ -70,7 +76,7 @@ export default function NipptLayout({ children, header }: Props) {
         <Menu
           mode="inline"
           selectedKeys={[selectedKey]}
-          items={MENU_ITEMS.map(item => ({
+          items={filterMenu(MENU_ITEMS, canView).map(item => ({
             ...item,
             label: <Link to={item.key} style={{ display: "inline" }}>{item.label}</Link>,
           }))}
@@ -111,7 +117,10 @@ export default function NipptLayout({ children, header }: Props) {
         </Header>
 
         <Content style={{ margin: 16, padding: 16, background: token.colorBgContainer, borderRadius: token.borderRadiusLG, minHeight: 280 }}>
-          {children}
+          {(() => {
+            const m = moduleForPath(location.pathname);
+            return m && !canView(m) ? <NoAccess module={m} /> : children;
+          })()}
         </Content>
 
         <Footer style={{ textAlign: "center", color: token.colorTextDescription, padding: "12px 50px" }}>

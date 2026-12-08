@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Alert, Badge, Button, Card, Empty, Input, Modal, Radio, Space, Table, Tag,
-  Tooltip, Typography, message,
+  Alert, Badge, Button, Card, Descriptions, Divider, Empty, Input, Modal, Radio,
+  Space, Table, Tag, Timeline, Tooltip, Typography, message,
 } from "antd";
 import {
   CheckCircleFilled, CloseCircleFilled, CopyOutlined, LinkOutlined,
@@ -14,6 +14,13 @@ import userManagementApi, {
 } from "../../api/userManagement";
 
 const { Text, Paragraph } = Typography;
+
+const AUDIT_ACTION_LABEL: Record<string, string> = {
+  CREATE: "提交申请",
+  APPROVE: "审核通过",
+  REJECT: "拒绝申请",
+  UPDATE: "修改",
+};
 
 const STATUS_TAG: Record<SalesApplicationStatus, { color: string; text: string }> = {
   pending:  { color: "gold",   text: "待审核" },
@@ -56,6 +63,10 @@ export default function AccountApproval() {
   });
   const [loading, setLoading] = useState(false);
   const [acting, setActing] = useState(false);
+
+  // ── 详情弹窗 ──
+  const [detailTarget, setDetailTarget] = useState<SalesApplication | null>(null);
+  const [detail, setDetail] = useState<SalesApplication | null>(null);
 
   // 通过审核：受控弹窗（可显式关闭，避免命令式 confirm 残留）
   const [approveTarget, setApproveTarget] = useState<SalesApplication | null>(null);
@@ -101,6 +112,18 @@ export default function AccountApproval() {
     // 有同名账号且该账号尚未绑微信 → 默认"关联"；否则默认"新建"
     setLinkToMatched(!!row.matched_user_id && !row.matched_user_has_wechat);
   };
+
+  /** 打开详情：先用列表行数据渲染，再补详情接口的审计链 */
+  const openDetail = useCallback(async (row: SalesApplication) => {
+    setDetailTarget(row);
+    setDetail(row);
+    try {
+      const { data } = await userManagementApi.applications.detail(row.id);
+      setDetail(data);
+    } catch (e: any) {
+      message.error(e?.response?.data?.error || "加载详情失败");
+    }
+  }, []);
 
   const submitApprove = async () => {
     if (!approveTarget) return;
@@ -198,14 +221,15 @@ export default function AccountApproval() {
       render: (v: string) => <EllipsisCell text={v} width={140} />,
     },
     {
-      title: "操作", key: "action", width: 150, fixed: "right",
+      title: "操作", key: "action", width: 200, fixed: "right",
       render: (_: unknown, row: SalesApplication) => {
+        const viewBtn = (
+          <Button size="small" type="text" icon={<EyeOutlined />} onClick={() => openDetail(row)}>
+            查看
+          </Button>
+        );
         if (row.status !== "pending") {
-          return (
-            <Tooltip title="该申请已完成审核">
-              <Button size="small" type="text" icon={<EyeOutlined />} disabled>已处理</Button>
-            </Tooltip>
-          );
+          return viewBtn;
         }
         return (
           <Space size={6}>
@@ -225,6 +249,7 @@ export default function AccountApproval() {
               }}
               onClick={() => { setRejectTarget(row); setRejectReason(""); }}
             >拒绝</Button>
+            {viewBtn}
           </Space>
         );
       },
@@ -422,6 +447,82 @@ export default function AccountApproval() {
             )}
           </div>
         )}
+      </Modal>
+
+      {/* ── 详情（只读）───────────────────────────────────── */}
+      <Modal
+        open={!!detailTarget}
+        title={<Space size={6}>申请详情 · <Text copyable>{detailTarget?.code}</Text></Space>}
+        onCancel={() => { setDetailTarget(null); setDetail(null); }}
+        footer={<Button onClick={() => { setDetailTarget(null); setDetail(null); }}>关闭</Button>}
+        width={720}
+      >
+        {detail ? (
+          <>
+            <Descriptions
+              size="small" column={2} bordered
+              labelStyle={{ width: 90, whiteSpace: "nowrap" }}
+              contentStyle={{ maxWidth: 230 }}
+            >
+              <Descriptions.Item label="申请人">
+                <Text strong>{detail.real_name}</Text>
+              </Descriptions.Item>
+              <Descriptions.Item label="手机号">
+                <Text copyable>{detail.phone}</Text>
+              </Descriptions.Item>
+              <Descriptions.Item label="站点">{detail.site_code || "—"}</Descriptions.Item>
+              <Descriptions.Item label="状态">
+                <Tag color={STATUS_TAG[detail.status].color}>{STATUS_TAG[detail.status].text}</Tag>
+              </Descriptions.Item>
+              <Descriptions.Item label="申请时间">{fmtTime(detail.created_at)}</Descriptions.Item>
+              <Descriptions.Item label="审核人">{detail.reviewer_name || "—"}</Descriptions.Item>
+              <Descriptions.Item label="审核时间">{fmtTime(detail.reviewed_at)}</Descriptions.Item>
+              <Descriptions.Item label="初始密码查看">
+                {detail.initial_password_shown_at ? fmtTime(detail.initial_password_shown_at) : "未查看 / 不适用"}
+              </Descriptions.Item>
+              <Descriptions.Item label="创建账号" span={2}>
+                {detail.created_user_username
+                  ? <span>{detail.created_user_name || "—"}（{detail.created_user_username}）</span>
+                  : "—"}
+              </Descriptions.Item>
+            </Descriptions>
+
+            {detail.reject_reason ? (
+              <Alert
+                style={{ marginTop: 12 }} type="error" showIcon
+                message="拒绝原因" description={detail.reject_reason}
+              />
+            ) : null}
+
+            <Divider orientation="left" style={{ margin: "14px 0 10px" }}>
+              审计记录（{detail.audit_trail?.length || 0}）
+            </Divider>
+            {detail.audit_trail?.length ? (
+              <Timeline
+                items={detail.audit_trail.map((a, i) => ({
+                  key: i,
+                  color: a.action === "REJECT" ? "red" : a.action === "APPROVE" ? "green" : "blue",
+                  children: (
+                    <div style={{ fontSize: 12 }}>
+                      <Text strong>{AUDIT_ACTION_LABEL[a.action] || a.action}</Text>
+                      <Text type="secondary"> · {fmtTime(a.timestamp)}</Text>
+                      <Text type="secondary"> · {a.user_email || "系统"}</Text>
+                      {a.changes && Object.keys(a.changes).length ? (
+                        <div style={{ color: "#8c8c8c", marginTop: 2, wordBreak: "break-all" }}>
+                          {Object.entries(a.changes).slice(0, 4).map(([k, v]) =>
+                            `${k}: ${v !== null && typeof v === "object" ? JSON.stringify(v) : String(v)}`,
+                          ).join(" · ")}
+                        </div>
+                      ) : null}
+                    </div>
+                  ),
+                }))}
+              />
+            ) : (
+              <Text type="secondary" style={{ fontSize: 12 }}>暂无审计记录</Text>
+            )}
+          </>
+        ) : null}
       </Modal>
     </div>
   );
