@@ -204,10 +204,13 @@ export default function Cases() {
     try {
       await (casesApi as any).redo(redoTarget.caseId, {
         original_case_sample_id: redoTarget.csId,
-        target_stage: "PRE_PROCESSING",
+        // 2026-12-08：不再写死 target_stage —— 后端按原样本已完成步骤推导
+        // （已前处理 → 提取；未前处理 → 前处理）
         sample_source: redoTarget.sampleSource,
       });
-      message.success("重做已创建，请到前处理待处理列表查看");
+      message.success(redoTarget.targetStage === "EXTRACTION"
+        ? "重做已创建，请到「提取」待处理列表查看"
+        : "重做已创建，请到前处理待处理列表查看");
       setRedoOpen(false);
       if (selectedCase) { const r = await casesApi.get(selectedCase.id); setSelectedCase(r.data); }
     } catch (e: any) { message.error(e?.response?.data?.detail || "重做失败"); }
@@ -1081,7 +1084,9 @@ export default function Cases() {
                             patientName: cs.patient_name,
                             role: cs.role,
                             failedStage: cs.workflow_stage,
-                            targetStage: "PRE_PROCESSING",
+                            // 已过前处理（阶段不在 登记/签收/前处理）→ 重做从提取开始
+                            targetStage: ["", "REGISTERED", "RECEIVED", "PRE_PROCESSING"]
+                              .includes(cs.workflow_stage || "") ? "PRE_PROCESSING" : "EXTRACTION",
                             sampleSource: cs.sample_source === "DBS" ? "DBS" : (cs.sample_source || "BLOOD")
                           });
                           setRedoOpen(true);
@@ -1405,7 +1410,19 @@ export default function Cases() {
             <>
               <p>原样本: <Text code>{redoTarget.testSampleId}</Text> ({redoTarget.patientName})</p>
               <p>失败环节: <Tag color="red">{redoTarget.failedStage}</Tag></p>
-              <p>重做目标: <Tag color="blue">前处理</Tag> <Text type="secondary">（重新进入前处理待处理列表）</Text></p>
+              <p>重做目标:{" "}
+                {redoTarget.targetStage === "EXTRACTION" ? (
+                  <>
+                    <Tag color="geekblue">提取（提 DNA）</Tag>
+                    <Text type="secondary">（原样本已过前处理，直接进入提取待处理列表）</Text>
+                  </>
+                ) : (
+                  <>
+                    <Tag color="blue">前处理</Tag>
+                    <Text type="secondary">（原样本还没过前处理，重新进入前处理待处理列表）</Text>
+                  </>
+                )}
+              </p>
               <p>样本类型:{" "}
                 <Select value={redoTarget.sampleSource} style={{width:200}}
                   onChange={(v) => setRedoTarget({...redoTarget, sampleSource: v})}

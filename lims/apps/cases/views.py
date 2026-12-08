@@ -1813,7 +1813,7 @@ class CaseViewSet(viewsets.ModelViewSet):
         
         case = self.get_object()
         original_cs_id = request.data.get("original_case_sample_id")
-        target_stage = request.data.get("target_stage") or "PRE_PROCESSING"
+        target_stage = (request.data.get("target_stage") or "").strip()
         sample_source = request.data.get("sample_source", "BLOOD")
         use_cs_id = request.data.get("use_case_sample_id")
         
@@ -1823,6 +1823,16 @@ class CaseViewSet(viewsets.ModelViewSet):
         original_cs = case.case_samples.filter(id=original_cs_id).first()
         if not original_cs:
             raise NotFound("CaseSample not found")
+
+        # 2026-12-08（用户口径）：重做起点按「原样本走到哪一步」自动推导，不再一律回前处理。
+        # 已做过前处理（有 COMPLETED+PASS 的前处理记录）→ 直接回提取（提 DNA），
+        # 否则才回前处理。调用方可显式传 target_stage 覆盖（例如需要重新分装）。
+        if not target_stage:
+            _did_pre = NipptPreProcessingSample.objects.filter(
+                case_sample_ids__contains=[str(original_cs.id)],
+                batch__status="COMPLETED", qc_status="PASS",
+            ).exists()
+            target_stage = "EXTRACTION" if _did_pre else "PRE_PROCESSING"
 
         # ── 方式二：用该男性的其他样本做 —— 激活目标样本进入前处理待做，原失败样本保持显示并失活 ──
         if use_cs_id:
