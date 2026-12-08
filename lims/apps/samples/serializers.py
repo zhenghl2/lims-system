@@ -16,7 +16,47 @@ class TestPanelSerializer(serializers.ModelSerializer):
         fields = ["id", "code", "name", "description", "turnaround_days", "report_template_code", "is_active"]
 
 
-class SampleSerializer(serializers.ModelSerializer):
+class DerivedStageMixin(serializers.Serializer):
+    """NIPT 派生阶段/失败（2026-12-08）：只读，取自 context.derived_map，不落库。
+
+    列表（SampleListSerializer，fields="__all__"）与详情（SampleSerializer）共用。
+    """
+
+    derived_stage = serializers.SerializerMethodField()
+    derived_stage_label = serializers.SerializerMethodField()
+    derived_batch = serializers.SerializerMethodField()
+    failed_step = serializers.SerializerMethodField()
+    failed_step_label = serializers.SerializerMethodField()
+    failure_note = serializers.SerializerMethodField()
+    failure_at = serializers.SerializerMethodField()
+
+    def _derived(self, obj):
+        return (self.context.get("derived_map") or {}).get(str(obj.id)) or {}
+
+    def get_derived_stage(self, obj):
+        return self._derived(obj).get("current_stage") or None
+
+    def get_derived_stage_label(self, obj):
+        return self._derived(obj).get("stage_label") or None
+
+    def get_derived_batch(self, obj):
+        return self._derived(obj).get("batch_number") or None
+
+    def get_failed_step(self, obj):
+        return self._derived(obj).get("failed_step") or None
+
+    def get_failed_step_label(self, obj):
+        return self._derived(obj).get("failed_step_label") or None
+
+    def get_failure_note(self, obj):
+        return self._derived(obj).get("failure_note") or None
+
+    def get_failure_at(self, obj):
+        d = self._derived(obj)
+        return d.get("failure_at").isoformat() if d.get("failure_at") else None
+
+
+class SampleSerializer(DerivedStageMixin, serializers.ModelSerializer):
     """Detailed sample serializer."""
     sample_type = SampleTypeSerializer(read_only=True)
     sample_type_id = serializers.UUIDField(write_only=True)
@@ -46,6 +86,8 @@ class SampleSerializer(serializers.ModelSerializer):
             "site", "site_id", "created_by", "created_at", "updated_at", "is_deleted",
             "image",
             "movements_count",
+            "derived_stage", "derived_stage_label", "derived_batch",
+            "failed_step", "failed_step_label", "failure_note", "failure_at",
             "id_card",
             "physician",
             "test_option",
@@ -103,7 +145,7 @@ class SampleSerializer(serializers.ModelSerializer):
         return Site.objects.filter(is_active=True).first()
 
 
-class SampleListSerializer(serializers.ModelSerializer):
+class SampleListSerializer(DerivedStageMixin, serializers.ModelSerializer):
     """Lightweight serializer for list views."""
     sample_type_code = serializers.CharField(source="sample_type.code", read_only=True)
     panel_info = serializers.SerializerMethodField()

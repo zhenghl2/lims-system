@@ -21,6 +21,17 @@ const STATUS_MAP: Record<string, string> = {
   REJECTED: "red",
 };
 
+// 2026-12-08：派生阶段（后端 derived_stage）→ 既有状态键，复用翻译与配色
+const DERIVED_TO_STATUS: Record<string, string> = {
+  PLASMA_SEPARATED: "PLASMA_SEPARATED",
+  EXTRACTION: "EXTRACTION",
+  LIBRARY: "LIBRARY_PREP",
+  POOLING: "POOLING",
+  SEQUENCING: "SEQUENCING",
+  BIOINFO: "BIOINFORMATICS",
+  REPORTED: "REPORTED",
+};
+
 // Module-level (kept for reference, use STATUS_LABEL_TL in component)
 
 // 档位口径：与后端 samples/views.py(388-395) 及巴西导入 xlsx_extract.py 对齐
@@ -207,11 +218,24 @@ export default function NiptSamples() {
     { key: "sample_id", title: t("nipt.samples.sampleId"), dataIndex: "sample_id", visible: true, width: 170, ellipsis: true, render: (v: string) => v ? <Tooltip title={v}><span style={{ cursor: "default" }}>{v}</span></Tooltip> : "-" },
     { key: "vg_id", title: t("nipt.samples.vgId"), dataIndex: "vg_id", visible: true, width: 100, render: (v: string) => v || <Text type="secondary">-</Text> },
     ...visibleCols,
-    { key: "status", title: t("nipt.samples.status"), dataIndex: "status", visible: true, width: 150, fixed: "right" as const, render: (v: string, r: any) => {
+    { key: "status", title: t("nipt.samples.status"), dataIndex: "status", visible: true, width: 200, fixed: "right" as const, render: (v: string, r: any) => {
       const reason = r.rejection_reason || "";
       return (
         <span>
-          <Tag color={STATUS_MAP[v] || "default"}>{STATUS_LABEL_TL[v] || v}</Tag>
+          {(() => {
+            // 2026-12-08：优先显示「派生真实阶段」（只读派生，不写 Sample.status）
+            const ds: string = r.derived_stage || "";
+            const vk = ds ? (DERIVED_TO_STATUS[ds] || ds) : v;
+            const label = STATUS_LABEL_TL[vk] || r.derived_stage_label || vk;
+            return <Tag color={STATUS_MAP[vk] || "default"}>{label}</Tag>;
+          })()}
+          {r.failed_step ? (
+            <Tooltip title={r.failure_note || "该步骤 QC 未通过"}>
+              <Tag color="red" style={{ fontSize: 10 }}>
+                失败·{r.failed_step_label || r.failed_step}
+              </Tag>
+            </Tooltip>
+          ) : null}
           {v === "REJECTED" && reason ? <Tag color="red" style={{ fontSize: 10, maxWidth: 150 }} title={reason}>{reason}</Tag> : null}
         </span>
       );

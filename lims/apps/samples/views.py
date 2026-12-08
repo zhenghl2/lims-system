@@ -155,6 +155,27 @@ class SampleViewSet(viewsets.ModelViewSet):
     # receipt_date range handled in get_queryset via custom filter
     search_fields = ["sample_id", "patient_id", "patient_name", "vg_id", "external_id", "id_card", "ordering_physician", "ordering_facility", "sample_source"]
     ordering_fields = ["receipt_date", "created_at", "sample_id"]
+
+    # ── 2026-12-08：列表/详情注入「派生阶段 + 失败」，不写 Sample.status ──
+    def list(self, request, *args, **kwargs):
+        from .qc_utils import derive_for_samples
+        qs = self.filter_queryset(self.get_queryset())
+        page = self.paginate_queryset(qs)
+        objs = list(page) if page is not None else list(qs)
+        ctx = self.get_serializer_context()
+        ctx["derived_map"] = derive_for_samples([o.id for o in objs])
+        ser = self.get_serializer(objs, many=True, context=ctx)
+        if page is not None:
+            return self.get_paginated_response(ser.data)
+        return Response(ser.data)
+
+    def retrieve(self, request, *args, **kwargs):
+        from .qc_utils import derive_for_samples
+        inst = self.get_object()
+        ctx = self.get_serializer_context()
+        ctx["derived_map"] = derive_for_samples([inst.id])
+        return Response(self.get_serializer(inst, context=ctx).data)
+
     def get_queryset(self):
         qs = Sample.objects.filter(is_deleted=False)
         # Exclude NIPPT samples — these belong to the NIPPT subsystem (Cases API)
