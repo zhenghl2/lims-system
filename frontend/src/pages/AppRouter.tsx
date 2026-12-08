@@ -22,7 +22,6 @@ const NiptSamples     = lazy(() => import("./NiptSamples"));
 const NiptReceiving   = lazy(() => import("./NiptReceiving"));
 const NiptPlasmaSep   = lazy(() => import("./NiptPlasmaSeparation"));
 
-const NiptWorkflow    = lazy(() => import("./NiptWorkflow"));
 // 阶段1：NIPT 5 步独立入口（数据仍读 SampleRun）
 const NiptStepBatches = lazy(() => import("./NiptStepBatches"));
 const NiptDashboard   = lazy(() => import("./NiptDashboard"));
@@ -139,8 +138,6 @@ export default function AppRouter() {
         <Route path="/notifications"     element={<Protected><Notifications /></Protected>} />
 
 
-
-        <Route path="/workflow"   element={<Protected><NiptWorkflow /></Protected>} />
 
         {/* 阶段1：5 步独立入口（/nipt/extraction、/nipt/library、/nipt/pooling、/nipt/sequencing、/nipt/bioinformatics） */}
         <Route path="/nipt/:step" element={<Protected><DashboardLayout><NiptStepBatches /></DashboardLayout></Protected>} />

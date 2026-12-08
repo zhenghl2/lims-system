@@ -29,7 +29,6 @@ const RULES: Array<[string, string]> = [
   ["/samples", "nipt_samples"],
   ["/bioinformatics", "nipt_bioinfo"],
   ["/nipt/", "nipt_workflow"], // TODO 实验流程模块后续删除，届时重新分配
-  ["/workflow", "nipt_workflow"],
 
   // ── 质量管理 / 资源 / 拓展 ──
   ["/qc", "qc"],
