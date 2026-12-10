@@ -1,9 +1,11 @@
 import { useState, useEffect } from "react";
 import {
   Table, Card, Typography, Tag, Button, Modal, Select, Input,
-  Space, message, Descriptions, Dropdown, Tooltip
+  Space, message, Descriptions, Dropdown, Tooltip, Alert, Empty
 } from "antd";
-import { ReloadOutlined, CheckCircleOutlined, SafetyCertificateOutlined, DownloadOutlined, FileWordOutlined, FilePdfOutlined, EditOutlined } from "@ant-design/icons";
+import { ReloadOutlined, CheckCircleOutlined, SafetyCertificateOutlined, DownloadOutlined,
+  FileWordOutlined, FilePdfOutlined, EditOutlined, MenuFoldOutlined,
+  MenuUnfoldOutlined } from "@ant-design/icons";
 import { reportsApi } from "../api";
 import api from "../api/client";
 import { useTranslation } from "../i18n/useTranslation";
@@ -130,13 +132,26 @@ export default function NiptReports() {
   // Inline edit state
   const [editingCell, setEditingCell] = useState<string>("");
 
-  const fetchReports = async () => {
+  // ── 2026-12-10：按生信批次展示 + 批次复核/验证 ──
+  const [batches, setBatches] = useState<any[]>([]);
+  const [batchLoading, setBatchLoading] = useState(false);
+  const [selectedBatchNumber, setSelectedBatchNumber] = useState<string>("");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [batchReviewer, setBatchReviewer] = useState("");
+  const [batchVerifier, setBatchVerifier] = useState("");
+  const [batchPassword, setBatchPassword] = useState("");
+  const [batchBusy, setBatchBusy] = useState(false);
+
+  const fetchReports = async (batchNumber?: string) => {
+    const bn = batchNumber ?? selectedBatchNumber;
+    if (!bn) { setReports([]); setSelectedRowKeys([]); return; }
     setLoading(true);
     try {
       const res = await reportsApi.list({
         panel_code: "NIPT,NIPT_PLUS,NIPT_FULL",
-        page_size: 200,
-        ordering: "-created_at",
+        bio_batch: bn,
+        page_size: 500,
+        ordering: "created_at",
       });
       const data = (res.data as any)?.results || res.data || [];
       setReports(data);
@@ -165,7 +180,36 @@ export default function NiptReports() {
     finally { setLoading(false); }
   };
 
-  useEffect(() => { fetchReports(); }, []);
+  const loadBatches = async (preferBatch?: string) => {
+    setBatchLoading(true);
+    try {
+      const res = await reportsApi.bioBatches({ panel_code: "NIPT,NIPT_PLUS,NIPT_FULL" });
+      const list = ((res as any)?.data || []) as any[];
+      setBatches(list);
+      const keep = preferBatch || selectedBatchNumber;
+      const cur = list.find((b: any) => b.batch_number === keep) || list[0];
+      if (cur) {
+        setSelectedBatchNumber(cur.batch_number);
+        await fetchReports(cur.batch_number);
+      } else {
+        setSelectedBatchNumber("");
+        setReports([]);
+      }
+    } catch {
+      message.error(t("nipt.reports.loadFailed") || "批次加载失败");
+    } finally {
+      setBatchLoading(false);
+    }
+  };
+
+  const openBatch = (bn: string) => {
+    setSelectedBatchNumber(bn);
+    setSelectedRowKeys([]);
+    fetchReports(bn);
+  };
+
+  useEffect(() => { loadBatches(); }, []);
+
 
   const handleDownload = (reportId: string, format?: string) => {
     const fmt = format || "docx";
@@ -196,7 +240,7 @@ export default function NiptReports() {
       message.success({ content: `${t("nipt.reports.reviewed")} - ${reviewer}`, duration: 5 });
       setReviewModal({ open: false, reportId: "" });
       setReviewer(""); setPassword("");
-      fetchReports();
+      loadBatches(selectedBatchNumber);
       setTimeout(() => handleDownload(reviewModal.reportId), 500);
     } catch (e: any) {
       message.error(e?.response?.data?.error || t("nipt.reports.reviewFailed"));
@@ -215,7 +259,7 @@ export default function NiptReports() {
       message.success(`${t("nipt.reports.published")} — ${verifier}`);
       setVerifyModal({ open: false, reportId: "" });
       setVerifier(""); setPassword("");
-      fetchReports();
+      loadBatches(selectedBatchNumber);
     } catch (e: any) {
       message.error(e?.response?.data?.error || t("nipt.reports.verifyFailed"));
     } finally { setSubmitting(false); }
@@ -305,6 +349,111 @@ export default function NiptReports() {
       return fmt ? fmt(v) : (v != null && v !== "" ? String(v) : "—");
     },
   });
+
+  // ── 批次视图：统计 / 列表列 / 打包下载 / 批次复核验证 ──
+  const curBatch = batches.find((b: any) => b.batch_number === selectedBatchNumber) || null;
+  const batchCounts = {
+    draft: reports.filter((r: any) => r.status === "DRAFT").length,
+    reviewed: reports.filter((r: any) => r.status === "REVIEWED").length,
+    released: reports.filter((r: any) => r.status === "RELEASED").length,
+  };
+
+  const batchColumns = [
+    { title: "批次号", dataIndex: "batch_number", width: 168,
+      render: (v: string) => <Text code style={{ fontSize: 11 }}>{v}</Text> },
+    { title: "日期", dataIndex: "report_date", width: 82,
+      render: (v: string) => v ? new Date(v).toLocaleDateString() : "—" },
+    { title: "份数", dataIndex: "total", width: 52, align: "center" as const },
+    { title: "待复核", dataIndex: "draft", width: 62, align: "center" as const,
+      render: (v: number) => v ? <Tag color="orange" style={{ fontSize: 10 }}>{v}</Tag> : <Text type="secondary">0</Text> },
+    { title: "待验证", dataIndex: "reviewed", width: 62, align: "center" as const,
+      render: (v: number) => v ? <Tag color="blue" style={{ fontSize: 10 }}>{v}</Tag> : <Text type="secondary">0</Text> },
+    { title: "已发布", dataIndex: "released", width: 62, align: "center" as const,
+      render: (v: number) => v ? <Tag color="green" style={{ fontSize: 10 }}>{v}</Tag> : <Text type="secondary">0</Text> },
+    { title: "缺报告", dataIndex: "missing", width: 62, align: "center" as const,
+      render: (v: number) => v && v > 0
+        ? <Tooltip title="应出报告但库里没有报告的样本数（生信 QC 失败/已拒收 不算）"><Tag color="red" style={{ fontSize: 10 }}>{v}</Tag></Tooltip>
+        : "—" },
+  ];
+
+  const downloadBatchZip = () => {
+    if (!selectedBatchNumber) return;
+    reportsApi.batchZip({ batch_number: selectedBatchNumber }).then((res: any) => {
+      const url = window.URL.createObjectURL(new Blob([res.data]));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `reports_${selectedBatchNumber}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      window.URL.revokeObjectURL(url);
+      document.body.removeChild(a);
+    }).catch(() => message.warning("打包下载失败：该批次可能还没有已生成的报告文件（复核后才会生成）"));
+  };
+
+  // 批量复核/验证：勾选优先，未勾选＝整批；宽松口径（状态不符后端跳过并返清单）
+  const doBatch = (kind: "review" | "verify") => {
+    if (!selectedBatchNumber) return;
+    const who = kind === "review" ? batchReviewer : batchVerifier;
+    if (!who) { message.warning(kind === "review" ? "请选择复核人" : "请选择验证人"); return; }
+    if (!batchPassword) { message.warning(t("nipt.signer.passwordRequired") || "请输入密码"); return; }
+    const pool = selectedRowKeys.length
+      ? reports.filter((r: any) => selectedRowKeys.includes(r.id))
+      : reports;
+    const want = kind === "review" ? "DRAFT" : "REVIEWED";
+    const target = pool.filter((r: any) => r.status === want);
+    if (target.length === 0) {
+      message.warning(kind === "review" ? "没有待复核（DRAFT）的报告" : "没有待验证（REVIEWED）的报告");
+      return;
+    }
+    Modal.confirm({
+      title: kind === "review" ? "确认批次复核" : "确认批次验证",
+      content: (
+        <div style={{ fontSize: 12, lineHeight: 1.9 }}>
+          <div>批次：<Text code>{selectedBatchNumber}</Text></div>
+          <div>本次处理：<b>{target.length}</b> 份{selectedRowKeys.length ? "（仅勾选行）" : "（整批）"}</div>
+          <div>{kind === "review" ? "复核人" : "验证人"}：<b>{who}</b></div>
+          <div style={{ color: "#8c8c8c" }}>
+            {kind === "review"
+              ? "复核后自动逐份生成 DOCX 报告，然后打包下载。"
+              : "验证后报告发布（RELEASED），对应样本状态变为「已报告」。"}
+          </div>
+        </div>
+      ),
+      okText: kind === "review" ? "确认复核" : "确认验证",
+      onOk: async () => {
+        setBatchBusy(true);
+        try {
+          const body: any = { password: batchPassword, report_ids: target.map((r: any) => r.id) };
+          const res: any = kind === "review"
+            ? (body.reviewer_name = who, await reportsApi.batchReview(body))
+            : (body.verifier_name = who, await reportsApi.batchVerify(body));
+          const d = res?.data || {};
+          const okN = kind === "review" ? (d.reviewed || 0) : (d.verified || 0);
+          const fail = d.failed || [];
+          const skip = d.skipped || [];
+          const docxBad = (d.items || []).filter((x: any) => x.docx === false);
+          if (fail.length) {
+            message.error(`${kind === "review" ? "复核" : "验证"}成功 ${okN} 份，失败 ${fail.length} 份：` +
+              fail.slice(0, 2).map((x: any) => `${x.report_number}(${x.error})`).join("；"), 10);
+          } else {
+            message.success(`${kind === "review" ? "复核" : "验证"}完成 ${okN} 份` +
+              (skip.length ? `，跳过 ${skip.length} 份（状态不符）` : ""));
+          }
+          if (docxBad.length) {
+            message.warning(`${docxBad.length} 份 DOCX 生成失败：` +
+              docxBad.slice(0, 2).map((x: any) => `${x.report_number}(${x.docx_error})`).join("；"), 10);
+          }
+          setBatchPassword("");
+          await loadBatches(selectedBatchNumber);
+          if (kind === "review" && okN > 0 && docxBad.length < okN) setTimeout(downloadBatchZip, 300);
+        } catch (e: any) {
+          message.error(e?.response?.data?.error || (kind === "review" ? "复核失败" : "验证失败"));
+        } finally {
+          setBatchBusy(false);
+        }
+      },
+    });
+  };
 
   const columns = [
     { title: t("nipt.reports.reportNumber"), dataIndex: "report_number", width: 150, fixed: "left" as const,
@@ -472,64 +621,143 @@ export default function NiptReports() {
         <Title level={4} style={{ margin: 0 }}>{t("nipt.reports.title")}</Title>
         <Space>
           <Text type="secondary">
-            {reports.length} reports | {t("nipt.reports.reviewedCount")}: {reports.filter(r => r.status === "REVIEWED" || r.status === "RELEASED").length}
-            {" "}| {t("nipt.reports.publishedCount")}: {reports.filter(r => r.status === "RELEASED").length}
+            批次 {batches.length} · 报告 {batches.reduce((a: number, b: any) => a + (b.total || 0), 0)}
+            {" "}| {t("nipt.reports.reviewedCount")}: {batches.reduce((a: number, b: any) => a + (b.reviewed || 0) + (b.released || 0), 0)}
+            {" "}| {t("nipt.reports.publishedCount")}: {batches.reduce((a: number, b: any) => a + (b.released || 0), 0)}
           </Text>
-          {selectedRowKeys.length > 0 && (
-            <Button
-              type="primary"
-              size="small"
-              onClick={() => setBatchFillOpen(true)}
-              disabled={selectedBcc.length === 0}
-            >
-              {t("nipt.reports.batchFillSendId")} ({selectedBcc.length} BCC)
-            </Button>
-          )}
-          <Button icon={<ReloadOutlined />} onClick={fetchReports} loading={loading}>{t("nipt.reports.refresh")}</Button>
+          <Button icon={<ReloadOutlined />} onClick={() => loadBatches(selectedBatchNumber)} loading={batchLoading || loading}>{t("nipt.reports.refresh")}</Button>
         </Space>
       </div>
 
-      {/* Workflow guide */}
-      <Card size="small" style={{ marginBottom: 12, background: "#fafafa" }}>
-        <Descriptions size="small" column={3}>
-          <Descriptions.Item label={t("nipt.reports.workflowGuide")}>
-            <Tag color="blue">{t("nipt.reports.reviewGuide1")}</Tag>
-          </Descriptions.Item>
-          <Descriptions.Item label={t("nipt.reports.verifyGuide")}>
-            <Tag color="purple">{t("nipt.reports.reviewGuide2")}</Tag>
-          </Descriptions.Item>
-          <Descriptions.Item label={t("nipt.reports.reviewer")}>
-            <Text code>{t("nipt.reports.reviewerList")}</Text>
-          </Descriptions.Item>
-        </Descriptions>
-        {selectedNonBcc.length > 0 && (
-          <Text type="secondary" style={{ fontSize: 11 }}>
-            {selectedNonBcc.length} non-BCC sample(s) selected, will be skipped during batch fill.
-          </Text>
-        )}
-      </Card>
+      <div style={{ display: "flex", gap: 12, alignItems: "flex-start" }}>
+        {/* 左：生信批次（只列有报告的批次） */}
+        <Card size="small"
+          title={sidebarCollapsed ? undefined : `报告批次（${batches.length}）`}
+          extra={<Button type="text" size="small"
+            title={sidebarCollapsed ? "展开批次列表" : "收起批次列表"}
+            icon={sidebarCollapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+            onClick={() => setSidebarCollapsed(!sidebarCollapsed)} />}
+          style={{ width: sidebarCollapsed ? 48 : 470, flexShrink: 0, transition: "width 0.25s", overflow: "hidden" }}
+          bodyStyle={{ padding: 0, maxHeight: "calc(100vh - 230px)", overflowY: "auto" }}>
+          {!sidebarCollapsed && (
+            <Table size="small" rowKey="batch_number" columns={batchColumns} dataSource={batches}
+              loading={batchLoading} pagination={false} bordered
+              locale={{ emptyText: "暂无有报告的生信批次（生信批次「完成本步」后自动建报告）" }}
+              onRow={(r: any) => ({
+                onClick: () => openBatch(r.batch_number),
+                style: { cursor: "pointer", background: selectedBatchNumber === r.batch_number ? "#e6f4ff" : undefined },
+              })} />
+          )}
+        </Card>
 
-      <Table
-        rowKey="id"
-        rowSelection={{
-          selectedRowKeys,
-          onChange: (keys: any) => setSelectedRowKeys(keys as string[]),
-        }}
-        dataSource={reports}
-        columns={columns}
-        loading={loading}
-        size="small"
-        scroll={{ x: 5200 }}
-        pagination={{ pageSize: 30, showTotal: t => `Total ${t}` }}
-        bordered
-        components={{
-          header: {
-            cell: (props: any) => (
-              <th {...props} style={{ ...props.style, background: "#fafafa", fontWeight: 600, fontSize: 11, padding: "4px 6px", whiteSpace: "nowrap" }} />
-            ),
-          },
-        }}
-      />
+        {/* 右：该批次报告 + 批次复核/验证 */}
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <Card size="small"
+            title={<Space wrap>
+              <FileWordOutlined /> 报告批次 <Text code>{selectedBatchNumber || "—"}</Text>
+              {curBatch ? <Tag color="blue">共 {curBatch.total} 份</Tag> : null}
+            </Space>}
+            extra={<Space wrap>
+              <Button size="small" icon={<DownloadOutlined />} onClick={downloadBatchZip} disabled={!selectedBatchNumber}>
+                打包下载
+              </Button>
+              {selectedRowKeys.length > 0 && (
+                <Button type="primary" size="small" onClick={() => setBatchFillOpen(true)} disabled={selectedBcc.length === 0}>
+                  {t("nipt.reports.batchFillSendId")} ({selectedBcc.length} BCC)
+                </Button>
+              )}
+            </Space>}>
+            {!selectedBatchNumber ? (
+              <Empty description="请选择左侧批次" image={Empty.PRESENTED_IMAGE_SIMPLE} />
+            ) : (
+              <>
+                {curBatch && curBatch.missing > 0 && (
+                  <Alert type="warning" showIcon style={{ marginBottom: 8 }}
+                    message={`本批次缺报告 ${curBatch.missing} 份（应出 ${curBatch.eligible} 份，库里有 ${curBatch.total} 份）`}
+                    description="生信 QC 失败 / 已拒收的样本不会出报告。如需补建，请到生信分析批次页处理后重新「完成本步」。"
+                    action={<Button size="small" onClick={() => { window.location.href = "/nipt/bioinformatics"; }}>去生信分析</Button>} />
+                )}
+
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8, flexWrap: "wrap", gap: 8 }}>
+                  <Space wrap>
+                    <Text>报告: <b>{reports.length}</b></Text>
+                    <Text type="secondary">待复核: <b>{batchCounts.draft}</b></Text>
+                    <Text>待验证: <b>{batchCounts.reviewed}</b></Text>
+                    <Text>已发布: <b>{batchCounts.released}</b></Text>
+                    {selectedRowKeys.length > 0 && <Tag color="blue">已选 {selectedRowKeys.length}</Tag>}
+                    {selectedNonBcc.length > 0 && (
+                      <Text type="secondary" style={{ fontSize: 11 }}>
+                        {selectedNonBcc.length} non-BCC sample(s) will be skipped during send-id fill
+                      </Text>
+                    )}
+                  </Space>
+                  <Card size="small" style={{ background: "#fafafa" }} bodyStyle={{ padding: "4px 8px" }}>
+                    <Descriptions size="small" column={3}>
+                      <Descriptions.Item label={t("nipt.reports.workflowGuide")}>
+                        <Tag color="blue">{t("nipt.reports.reviewGuide1")}</Tag>
+                      </Descriptions.Item>
+                      <Descriptions.Item label={t("nipt.reports.verifyGuide")}>
+                        <Tag color="purple">{t("nipt.reports.reviewGuide2")}</Tag>
+                      </Descriptions.Item>
+                      <Descriptions.Item label={t("nipt.reports.reviewer")}>
+                        <Text code>{t("nipt.reports.reviewerList")}</Text>
+                      </Descriptions.Item>
+                    </Descriptions>
+                  </Card>
+                </div>
+
+                <Table
+                  rowKey="id"
+                  rowSelection={{
+                    selectedRowKeys,
+                    onChange: (keys: any) => setSelectedRowKeys(keys as string[]),
+                  }}
+                  dataSource={reports}
+                  columns={columns}
+                  loading={loading}
+                  size="small"
+                  scroll={{ x: 5200 }}
+                  pagination={{ pageSize: 30, showTotal: t => `Total ${t}` }}
+                  bordered
+                  components={{
+                    header: {
+                      cell: (props: any) => (
+                        <th {...props} style={{ ...props.style, background: "#fafafa", fontWeight: 600, fontSize: 11, padding: "4px 6px", whiteSpace: "nowrap" }} />
+                      ),
+                    },
+                  }}
+                />
+
+                {/* 批次签名栏：勾选优先，未勾选＝整批 */}
+                <Card size="small" style={{ marginTop: 12, background: "#f6ffed", borderColor: "#b7eb8f" }} bodyStyle={{ padding: 10 }}>
+                  <Space wrap size={14} align="center">
+                    <Text strong>批次操作</Text>
+                    <Space size={4}>
+                      <Text type="secondary">复核人</Text>
+                      <Select size="small" style={{ width: 118 }} placeholder="复核人"
+                        value={batchReviewer || undefined} onChange={setBatchReviewer} options={REVIEWERS} />
+                    </Space>
+                    <Space size={4}>
+                      <Text type="secondary">验证人</Text>
+                      <Select size="small" style={{ width: 118 }} placeholder="验证人"
+                        value={batchVerifier || undefined} onChange={setBatchVerifier} options={REVIEWERS} />
+                    </Space>
+                    <Input.Password size="small" style={{ width: 160 }} placeholder={t("nipt.reports.enterPassword")}
+                      value={batchPassword} onChange={e => setBatchPassword(e.target.value)} />
+                    <Button type="primary" size="small" icon={<CheckCircleOutlined />} loading={batchBusy}
+                      onClick={() => doBatch("review")}>复核{selectedRowKeys.length ? `(${selectedRowKeys.length})` : "整批"}</Button>
+                    <Button size="small" icon={<SafetyCertificateOutlined />} loading={batchBusy}
+                      onClick={() => doBatch("verify")}>验证{selectedRowKeys.length ? `(${selectedRowKeys.length})` : "整批"}</Button>
+                    <Text type="secondary" style={{ fontSize: 11 }}>
+                      勾选行＝只处理勾选、不勾选＝整批；复核只处理 DRAFT，验证只处理 REVIEWED（其余跳过并列清单）
+                    </Text>
+                  </Space>
+                </Card>
+              </>
+            )}
+          </Card>
+        </div>
+      </div>
 
       {/* Review Modal */}
       <Modal

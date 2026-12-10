@@ -124,6 +124,15 @@ export const reportsApi = {
   generate: (id: string) => api.post<Report>(`/reports/${id}/generate/`),
   download: (id: string, params?: Record<string, string>) =>
     api.get(`/reports/${id}/download/`, { responseType: "blob", params }),
+  // 2026-12-10：按生信批次组织（左栏聚合 / 批次复核验证 / 打包下载）
+  bioBatches: (params?: Record<string, unknown>) =>
+    api.get("/reports/bio_batches/", { params }),
+  batchReview: (data: Record<string, unknown>) =>
+    api.post("/reports/batch_review/", data, { timeout: 600000 }),
+  batchVerify: (data: Record<string, unknown>) =>
+    api.post("/reports/batch_verify/", data, { timeout: 600000 }),
+  batchZip: (params: Record<string, string>) =>
+    api.get("/reports/batch_zip/", { responseType: "blob", params }),
   delete: (id: string) => api.delete(`/reports/${id}/`),
 };
 
