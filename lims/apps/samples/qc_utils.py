@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 STEP_LABELS = {
+    "COMPLETED": "已完成",
     "PLASMA_SEPARATED": "血浆已分离",
     "EXTRACTION": "提取",
     "LIBRARY": "建库",
@@ -18,6 +19,31 @@ STEP_LABELS = {
     "BIOINFO": "生信",
     "REPORTED": "已出报告",
 }
+
+
+# 终态：派生阶段直接用 Sample.status（筛选/显示同口径）
+TERMINAL_STAGES = {"COMPLETED", "REPORTED", "REJECTED", "ARCHIVED", "DISPOSED"}
+
+# 派生阶段 code（前端下拉与后端筛选共用；注意是派生口径的 LIBRARY / BIOINFO 写法）
+STAGE_CODES = {
+    "PLASMA_SEPARATED", "EXTRACTION", "LIBRARY", "POOLING", "SEQUENCING", "BIOINFO",
+    "COMPLETED", "REPORTED", "REJECTED",
+}
+
+
+def sample_ids_by_stage(stages, candidate_ids=None):
+    """返回「当前派生阶段」属于 stages 的 sample_id 列表（与列表状态列同一口径）。
+
+    E1：当前量级（NIPT 百级）先取候选 id → derive → 集合过滤，实现简单、易核对；
+    将来单素材量上万时可在此换成 SQL UNION 子查询，调用方(views.get_queryset)无需改动。
+    candidate_ids 为 None 时只计算显式传入的阶段，不做全表扫描。
+    """
+    want = {(s or "").strip().upper() for s in (stages or []) if (s or "").strip()}
+    if not want or candidate_ids is None:
+        return []
+    derived = derive_for_samples(list(candidate_ids))
+    return [sid for sid, d in derived.items()
+            if (d.get("current_stage") or "").upper() in want]
 
 
 def _step_defs():
@@ -89,6 +115,22 @@ def derive_for_samples(sample_ids) -> dict:
             if not d["current_stage"]:
                 d["current_stage"] = "PLASMA_SEPARATED"
                 d["stage_label"] = STEP_LABELS["PLASMA_SEPARATED"]
+    except Exception:            # noqa: BLE001
+        pass
+
+    # 2026-12-10（A1）：终态优先。
+    # Sample.status 只在「完成本步」时写入，而派生是「建出批次行即推进」——天然领先一格，
+    # 于是「筛已完成」的行会显示成「生物信息分析」。这里用业务终态覆盖派生阶段，让筛选与显示同源。
+    # 只改 current_stage/stage_label，failed_step 判定保持不变（redo/recollect 依赖它）。
+    try:
+        from lims.apps.samples.models import Sample as _Sample
+        for sid, st in (_Sample.objects.filter(id__in=ids)
+                        .values_list("id", "status")):
+            st = (st or "").strip().upper()
+            if st in TERMINAL_STAGES:
+                d = _slot(str(sid))
+                d["current_stage"] = st
+                d["stage_label"] = STEP_LABELS.get(st, st)
     except Exception:            # noqa: BLE001
         pass
 

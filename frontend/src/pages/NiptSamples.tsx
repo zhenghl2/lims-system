@@ -30,7 +30,9 @@ const DERIVED_TO_STATUS: Record<string, string> = {
   POOLING: "POOLING",
   SEQUENCING: "SEQUENCING",
   BIOINFO: "BIOINFORMATICS",
+  COMPLETED: "COMPLETED",
   REPORTED: "REPORTED",
+  REJECTED: "REJECTED",
 };
 
 // Module-level (kept for reference, use STATUS_LABEL_TL in component)
@@ -167,6 +169,21 @@ export default function NiptSamples() {
     REPORTED: t("nipt.dashboard.reported"),
     REJECTED: t("nipt.dashboard.rejected"),
   };
+  // D1：状态下拉 = 派生阶段（与状态列同口径）；已登记等未进实验的样本仍按业务状态筛。
+  // value 用派生口径的 code（LIBRARY / BIOINFO），后端 STAGE_CODES 与之对齐。
+  const STATUS_FILTER_OPTIONS = [
+    { value: "", label: "All Statuses" },
+    { value: "PLASMA_SEPARATED", label: t("nipt.common.plasmaSeparatedStatus") },
+    { value: "EXTRACTION", label: t("nipt.common.extractionStatus") },
+    { value: "LIBRARY", label: t("nipt.common.libraryPrepStatus") },
+    { value: "POOLING", label: t("nipt.common.poolingStatus") },
+    { value: "SEQUENCING", label: t("nipt.common.sequencingStatus") },
+    { value: "BIOINFO", label: t("nipt.common.bioinformaticsStatus") },
+    { value: "COMPLETED", label: t("nipt.dashboard.completed") },
+    { value: "REPORTED", label: t("nipt.dashboard.reported") },
+    { value: "REJECTED", label: t("nipt.dashboard.rejected") },
+    { value: "REGISTERED", label: t("nipt.dashboard.registered") },
+  ];
   const [data, setData] = useState<any[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -724,9 +741,9 @@ export default function NiptSamples() {
         <Select placeholder={t("nipt.samples.sampleSource")} allowClear style={{ width: 150 }} value={sourceFilter || undefined}
           onChange={(v) => { setSourceFilter(v || ""); setPage(1); }}
           options={["BCC", "巴西万基", "韩国", "CYJ印度", "CYJ澳洲", "CYJ秘鲁", "CYJ美国", "CYJ西班牙", "CYJ加纳", "CYJ马来西亚", "西班牙代理", "西班牙巴塞罗那经销商", "YLH西班牙bygens", "YLH西班牙LABGENETICS", "YLH墨西哥经销商", "YLH新加坡经销商"].map(v => ({ label: v, value: v }))} />
-        <Select placeholder={t("nipt.samples.status")} allowClear style={{ width: 150 }} value={statusFilter || undefined}
+        <Select placeholder={t("nipt.samples.status")} allowClear style={{ width: 170 }} value={statusFilter || undefined}
           onChange={(v) => { setStatusFilter(v || ""); setPage(1); }}
-          options={["", ...Object.keys(STATUS_LABEL_TL)].map(v => ({ label: v || "All Statuses", value: v }))} />
+          options={STATUS_FILTER_OPTIONS} />
       </div>
       <Table rowKey="id" dataSource={data} columns={columns} loading={loading} size="small" onRow={(record) => ({ onDoubleClick: () => { if (record.id) setEditingKey(record.id); } })}
         scroll={{ x: 4500, y: "calc(100vh - 280px)" }}

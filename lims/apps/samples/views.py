@@ -4,6 +4,7 @@ import os
 from datetime import date, timedelta
 from django.utils import timezone
 from django.db import transaction
+from django.db.models import Q
 from rest_framework import viewsets, status, mixins
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -221,12 +222,21 @@ class SampleViewSet(viewsets.ModelViewSet):
         if self.action == "list":
             status_param = self.request.query_params.get("status")
             if status_param:
-                if "," in status_param:
-                    statuses = [s.strip() for s in status_param.split(",") if s.strip()]
-                    if statuses:
-                        qs = qs.filter(status__in=statuses)
-                else:
-                    qs = qs.filter(status=status_param)
+                # 2026-12-10（A1）：状态筛选与状态列同口径。
+                # 派生阶段（含已完成/已报告/已拒收）按派生筛；REGISTERED 等业务状态仍按 Sample.status 筛。
+                from .qc_utils import STAGE_CODES, sample_ids_by_stage
+                parts = [p.strip() for p in status_param.split(",") if p.strip()]
+                stage_parts = [p for p in parts if p.upper() in STAGE_CODES]
+                status_parts = [p for p in parts if p.upper() not in STAGE_CODES]
+                cond = None
+                if stage_parts:
+                    ids = sample_ids_by_stage(stage_parts, qs.values_list("id", flat=True))
+                    cond = Q(id__in=ids)
+                if status_parts:
+                    sq = Q(status__in=status_parts)
+                    cond = sq if cond is None else (cond | sq)
+                if cond is not None:
+                    qs = qs.filter(cond)
             else:
                 qs = qs.exclude(status__in=["ARCHIVED", "DISPOSED"])
         if self.request.user.site_id:
