@@ -873,7 +873,7 @@ class NiptBioinformaticsViewSet(_ChainStepMixin, _StepBatchViewSet):
         之前只写批次 JSON，行上 result_summary 永远为空、qc_status 永远 PASS，
         导致样本模块看不到生信结果与失败、报告也拿不到结果。
         """
-        rows = {str(r.id): r for r in batch.samples.all()}
+        rows = {str(r.id): r for r in batch.samples.select_related("sample")}
         n = 0
         for rid, entry in (payload or {}).items():
             if not isinstance(entry, dict):
@@ -881,14 +881,25 @@ class NiptBioinformaticsViewSet(_ChainStepMixin, _StepBatchViewSet):
             r = rows.get(str(rid))
             if r is None:
                 continue
+            entry = dict(entry)
+            # A1：QC 未填一律按默认 PASS 落行（与文库步“补写 PASS”口径一致，
+            # 防止绕过 UI 的接口调用漏写，导致行上 qc_status 恒空）
             qc = str(entry.get("qc_status") or entry.get("qc") or "").strip()
+            if not qc:
+                qc = "PASS"
+                entry["qc_status"] = "PASS"
+            # B1：Test Option=Basic 的样本不参与 Plus 结果（顺带清掉历史脏值；
+            # C1：只在该批次再次保存/完成时生效，不做批量迁移）
+            test_option = str(getattr(r.sample, "test_option", "") or "").strip()
+            if test_option in ("Basic", "NIPT"):
+                entry["plus_result"] = ""
+                entry["plus_highrisk_items"] = ""
             upd = {"result_summary": entry, "processed_at": timezone.now()}
-            if qc:
-                passed = qc.upper().startswith("PASS")
-                upd["qc_status"] = "PASS" if passed else "FAIL"
-                upd["status"] = "PASSED_QC" if passed else "FAILED_QC"
-                if not passed:
-                    upd["qc_note"] = str(entry.get("qc_note") or qc)[:2000]
+            passed = qc.upper().startswith("PASS")
+            upd["qc_status"] = "PASS" if passed else "FAIL"
+            upd["status"] = "PASSED_QC" if passed else "FAILED_QC"
+            if not passed:
+                upd["qc_note"] = str(entry.get("qc_note") or qc)[:2000]
             type(r).objects.filter(id=r.id).update(**upd)
             n += 1
         return n

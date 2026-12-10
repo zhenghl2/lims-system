@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import {
   Table, Button, Space, Tag, Typography, Input, InputNumber,
-  Select, AutoComplete, message, Tooltip
+  Select, AutoComplete, message, Tooltip, Modal
 } from "antd";
 import {
   SaveOutlined, UploadOutlined
@@ -82,6 +82,33 @@ const SEX_OPTIONS = [
   { value: "Male", label: "男" },
   { value: "N/A", label: "无法判定" },
 ];
+
+// ── 生信默认值 (A1/B1) ─────────────────────────────────────
+// 进入批次即预填: QC=PASS、All Chrom / Plus Result=低风险;
+// 只补「空」字段, 不覆盖已保存/人工录入的值; Test Option=Basic 不参与 Plus 结果。
+const isBasicOption = (testOption?: string) =>
+  ["Basic", "NIPT"].includes((testOption || "").trim());
+
+const fillBioDefaults = (sample: any, entry?: BioData): BioData => {
+  const out: BioData = { ...(entry || {}) };
+  const blank = (v: any) => v === undefined || v === null || String(v).trim() === "";
+  if (blank(out.qc_status)) out.qc_status = "PASS";
+  if (blank(out.all_chrom)) out.all_chrom = "低风险";
+  if (blank(out.plus_result)) out.plus_result = "低风险";
+  if (isBasicOption(sample?.sample_test_option)) {
+    out.plus_result = "";
+    out.plus_highrisk_items = "";
+  }
+  return out;
+};
+
+const bioEntryEqual = (a: BioData, b: BioData) => {
+  const keys = new Set([...Object.keys(a || {}), ...Object.keys(b || {})]);
+  for (const k of keys) {
+    if (String((a as any)[k] ?? "") !== String((b as any)[k] ?? "")) return false;
+  }
+  return true;
+};
 
 // ── Editable Cell ──────────────────────────────────────────
 interface EditableCellProps {
@@ -228,6 +255,19 @@ export default function NiptBioinformaticsTab({ batch, samples, onRefresh, apiBa
     }
   }, [batch?.id]);
 
+  // A1/B1：预填默认值。只补空字段；Test Option=Basic 的行清空 Plus 两项。
+  useEffect(() => {
+    setBioData(prev => {
+      const next: Record<string, BioData> = { ...prev };
+      let changed = false;
+      for (const s of activeSamples as any[]) {
+        const filled = fillBioDefaults(s, next[s.id]);
+        if (!bioEntryEqual(filled, next[s.id] || {})) { next[s.id] = filled; changed = true; }
+      }
+      return changed ? next : prev;
+    });
+  }, [activeSamples]);
+
   const updateCell = useCallback((runSampleId: string, field: string, value: any) => {
     setBioData(prev => ({
       ...prev,
@@ -240,6 +280,30 @@ export default function NiptBioinformaticsTab({ batch, samples, onRefresh, apiBa
 
   // 2026-12-08：保存必须逐样本填 QC（不填不让保存，也不能完成本步）
   const saveOkRef = useRef(false);
+
+  // D1：默认值确认（每批次只确认一次，避免反复弹窗）
+  const defaultsAckedRef = useRef(false);
+  useEffect(() => { defaultsAckedRef.current = false; }, [batch?.id]);
+
+  const countStillDefault = useCallback(
+    () => (activeSamples as any[]).filter(s => {
+      const e = bioData[s.id] || {};
+      return String(e.qc_status || "") === "PASS" && String(e.all_chrom || "") === "低风险";
+    }).length,
+    [activeSamples, bioData],
+  );
+
+  const confirmDefaults = (n: number) =>
+    new Promise<boolean>(resolve => {
+      Modal.confirm({
+        title: "确认 QC / All Chrom 结果",
+        content: `有 ${n} 个样本的 QC 或 All Chrom 仍是默认值（PASS / 低风险），确认这些样本结果均合格？`,
+        okText: "确认，继续保存",
+        cancelText: "返回检查",
+        onOk: () => resolve(true),
+        onCancel: () => resolve(false),
+      });
+    });
 
   const missingQc = useCallback(() => {
     const miss: string[] = [];
@@ -257,6 +321,12 @@ export default function NiptBioinformaticsTab({ batch, samples, onRefresh, apiBa
       saveOkRef.current = false;
       message.warning(`还有 ${miss.length} 个样本未填写 QC：${miss.slice(0, 8).join("、")}${miss.length > 8 ? " …" : ""}`, 6);
       return;
+    }
+    const nDefault = countStillDefault();
+    if (nDefault > 0 && !defaultsAckedRef.current) {
+      const ok = await confirmDefaults(nDefault);
+      if (!ok) { saveOkRef.current = false; return; }
+      defaultsAckedRef.current = true;
     }
     setSaving(true);
     try {
@@ -314,6 +384,8 @@ export default function NiptBioinformaticsTab({ batch, samples, onRefresh, apiBa
         };
 
         const newBio: Record<string, BioData> = { ...bioData };
+        const rsById = new Map<string, any>();
+        for (const s of activeSamples as any[]) rsById.set(s.id, s);
         let matched = 0, skipped = 0;
 
         for (const row of rows) {
@@ -391,8 +463,10 @@ export default function NiptBioinformaticsTab({ batch, samples, onRefresh, apiBa
           const ph = String(row["Plus_HighRisk"] || "");
           if (ph) entry.plus_highrisk_items = ph;
 
-          console.log("[import] entry:", JSON.stringify(entry));
-          newBio[rsId] = entry;
+          // 先合并既有值再套默认值：文件里没有的列(All Chrom/Plus)保留默认，Basic 强制清空 Plus
+          const merged = fillBioDefaults(rsById.get(rsId), { ...(newBio[rsId] || {}), ...entry });
+          console.log("[import] entry:", JSON.stringify(merged));
+          newBio[rsId] = merged;
           matched++;
         }
 
@@ -660,23 +734,35 @@ export default function NiptBioinformaticsTab({ batch, samples, onRefresh, apiBa
     },
     {
       title: "Plus Result", key: "plus_result", width: 140,
-      render: (_: any, record: RunSample) => (
-        <EditableCell
-          value={bioData[record.id]?.plus_result}
-          onChange={v => updateCell(record.id, "plus_result", v)}
-          type="combo" options={RESULT_OPTIONS} placeholder="Plus Result ..."
-        />
-      ),
+      // B1：Test Option=Basic 的样本不做 Plus 结果，置灰不可编辑
+      render: (_: any, record: RunSample) =>
+        isBasicOption(record.sample_test_option) ? (
+          <Tooltip title="Test Option 为 Basic，不填 Plus 结果">
+            <Text type="secondary" style={{ fontSize: 11 }}>—</Text>
+          </Tooltip>
+        ) : (
+          <EditableCell
+            value={bioData[record.id]?.plus_result}
+            onChange={v => updateCell(record.id, "plus_result", v)}
+            type="combo" options={RESULT_OPTIONS} placeholder="Plus Result ..."
+          />
+        ),
     },
     {
       title: "Plus HighRisk", key: "plus_highrisk_items", width: 160,
-      render: (_: any, record: RunSample) => (
-        <EditableCell
-          value={bioData[record.id]?.plus_highrisk_items}
-          onChange={v => updateCell(record.id, "plus_highrisk_items", v)}
-          type="combo" options={RESULT_OPTIONS} placeholder="Plus HighRisk ..."
-        />
-      ),
+      // B1：Test Option=Basic 的样本不做 Plus 结果，置灰不可编辑
+      render: (_: any, record: RunSample) =>
+        isBasicOption(record.sample_test_option) ? (
+          <Tooltip title="Test Option 为 Basic，不填 Plus 结果">
+            <Text type="secondary" style={{ fontSize: 11 }}>—</Text>
+          </Tooltip>
+        ) : (
+          <EditableCell
+            value={bioData[record.id]?.plus_highrisk_items}
+            onChange={v => updateCell(record.id, "plus_highrisk_items", v)}
+            type="combo" options={RESULT_OPTIONS} placeholder="Plus HighRisk ..."
+          />
+        ),
     },
     {
       title: "FF (%)", key: "ff_percent", width: 75, align: "center" as const,
