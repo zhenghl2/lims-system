@@ -249,7 +249,8 @@ class ReportViewSet(viewsets.ModelViewSet):
 
         每批返回：报告数、各状态数、应出报告数(eligible)、缺报告数(missing)。
         """
-        from lims.apps.nipt_workflow.models import NiptBioinformaticsBatch
+        from lims.apps.nipt_workflow.models import (
+            NiptBioinformaticsBatch, NiptBioinformaticsSample, NiptSequencingSample)
         qs = self.get_queryset().exclude(content__batch_number="")
         agg = list(qs.values("content__batch_number").annotate(
             total=Count("id"),
@@ -265,6 +266,23 @@ class ReportViewSet(viewsets.ModelViewSet):
         covered = {}
         for bn, sid in qs.values_list("content__batch_number", "sample_id"):
             covered.setdefault(bn, set()).add(str(sid))
+
+        # 2026-12-10（用户口径）：批次信息带「生信分析的 chip 编号」。
+        # chip 号 = 上游测序批次的 batch_number（测序批次号就是 chip 号），
+        # 与生信批次页 serializer.get_source_chips 同口径；一个生信批次可能汇入多个 chip。
+        chip_rows = list(
+            NiptBioinformaticsSample.objects
+            .filter(batch_id__in=[b.id for b in batches.values()],
+                    source_sequencing_sample_id__isnull=False)
+            .values_list("batch_id", "source_sequencing_sample_id"))
+        seq_batch_of = dict(NiptSequencingSample.objects
+                            .filter(id__in=[sid for _, sid in chip_rows])
+                            .values_list("id", "batch__batch_number"))
+        chip_map = {}
+        for bid, sid in chip_rows:
+            chip_no = seq_batch_of.get(sid)
+            if chip_no:
+                chip_map.setdefault(str(bid), set()).add(chip_no)
 
         out = []
         for a in agg:
@@ -293,6 +311,7 @@ class ReportViewSet(viewsets.ModelViewSet):
                 "released": a["released"],
                 "eligible": eligible,
                 "missing": max(eligible - len(covered.get(bn, ())), 0) if b else 0,
+                "chips": sorted(chip_map.get(str(b.id), [])) if b else [],
             })
         return Response(out)
 

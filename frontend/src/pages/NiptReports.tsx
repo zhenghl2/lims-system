@@ -359,8 +359,19 @@ export default function NiptReports() {
   };
 
   const batchColumns = [
-    { title: "批次号", dataIndex: "batch_number", width: 168,
-      render: (v: string) => <Text code style={{ fontSize: 11 }}>{v}</Text> },
+    { title: "批次号 / Chip", dataIndex: "batch_number", width: 178,
+      render: (v: string, r: any) => (
+        <div style={{ lineHeight: 1.35 }}>
+          <Text code style={{ fontSize: 11 }}>{v}</Text>
+          <div>
+            {(r.chips && r.chips.length)
+              ? r.chips.map((c: string) => (
+                  <Tag key={c} color="geekblue" style={{ fontSize: 10, marginTop: 2, marginInlineEnd: 4 }}>{c}</Tag>
+                ))
+              : <Text type="secondary" style={{ fontSize: 10 }}>chip —</Text>}
+          </div>
+        </div>
+      ) },
     { title: "日期", dataIndex: "report_date", width: 82,
       render: (v: string) => v ? new Date(v).toLocaleDateString() : "—" },
     { title: "份数", dataIndex: "total", width: 52, align: "center" as const },
@@ -655,6 +666,9 @@ export default function NiptReports() {
           <Card size="small"
             title={<Space wrap>
               <FileWordOutlined /> 报告批次 <Text code>{selectedBatchNumber || "—"}</Text>
+              {curBatch && (curBatch.chips || []).map((c: string) => (
+                <Tag key={c} color="geekblue">chip {c}</Tag>
+              ))}
               {curBatch ? <Tag color="blue">共 {curBatch.total} 份</Tag> : null}
             </Space>}
             extra={<Space wrap>
