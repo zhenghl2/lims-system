@@ -52,6 +52,56 @@ def _classify_supplement_kind(text):
     return "DUPLICATE"
 
 
+def _parse_flex_date(d):
+    """DD/MM/YYYY 或 DD-MM-YYYY → date；失败返回 None。"""
+    from datetime import datetime
+    if not d:
+        return None
+    s = str(d).strip()
+    for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(s, fmt).date()
+        except (ValueError, TypeError):
+            continue
+    return None
+
+
+def _sync_case_report_date(request, case, raw_date, seq):
+    """补样/重采导入时同步报告日期（Case.expected_completion）。B1：REUSE 场景同样复用。
+
+    2026-12-10（用户口径 A1）：Excel 有报告日期就以 Excel 为准 —— 空→填、不同→改、相同→不动；
+    每次实际改动写审计。返回 dict 供导入结果展示。
+    报告已发布（RELEASED）时不阻塞，只在返回里带 published_warning 提示。
+    """
+    if not raw_date or not str(raw_date).strip():
+        return None
+    due = _parse_flex_date(raw_date)
+    old = case.expected_completion
+    if not due:
+        return {"seq": seq, "case_number": case.case_number, "parsed": False,
+                "raw": str(raw_date), "old": str(old or ""), "new": "", "changed": False}
+    info = {"seq": seq, "case_number": case.case_number, "parsed": True,
+            "old": str(old or ""), "new": due.isoformat(), "changed": old != due}
+    if old == due:
+        return info
+    try:
+        from lims.apps.reports.models import Report
+        info["published_warning"] = Report.objects.filter(
+            sample__case_sample__case=case, status="RELEASED").exists()
+    except Exception:            # noqa: BLE001
+        info["published_warning"] = False
+    case.expected_completion = due
+    case.save(update_fields=["expected_completion", "updated_at"])
+    try:
+        log_audit(request, "UPDATE", case, changes={
+            "报告日期": {"old": str(old or ""), "new": due.isoformat()},
+            "来源": {"old": "", "new": "巴西导入：补样/重采同步报告日期"},
+        }, entity_type="case", entity_repr=case.case_number)
+    except Exception:            # noqa: BLE001
+        pass
+    return info
+
+
 def _norm_name(s):
     """姓名比对口径：去重音符号、大写、压缩空格（巴西名字常带重音）"""
     import unicodedata
@@ -742,6 +792,8 @@ class CaseViewSet(viewsets.ModelViewSet):
                 existing_info.append({
                     "seq": c["seq"], "kind": kind,
                     "case_number": cs.case.case_number,
+                    # 2026-12-10：预览显示「报告日期 旧→新」（C1）
+                    "expected_completion": str(cs.case.expected_completion or ""),
                 })
 
         # ── 备注引用原案例编号（VGBR*）：判定能否作为男性补充样本并入原案例 ──
@@ -827,6 +879,7 @@ class CaseViewSet(viewsets.ModelViewSet):
 
         created, skipped, errors, merged = [], [], [], []
         reuse_missing = []
+        date_updated = []        # 2026-12-10：补样/重采同步报告日期的明细（C3）
         for item in serializer.validated_data["cases"]:
             seq = item["seq"]
             merge_kind = (item.get("merge_kind") or "").strip()
@@ -875,7 +928,12 @@ class CaseViewSet(viewsets.ModelViewSet):
                         if item.get("is_urgent") and not case.is_urgent:
                             case.is_urgent = True
                             case.save(update_fields=["is_urgent", "updated_at"])
-                        merged.append({"seq": seq, "case_number": case.case_number, "kind": kind})
+                        # 2026-12-10（用户口径 A1）：补样/重采导入要同步报告日期
+                        d = _sync_case_report_date(request, case, item.get("expected_completion"), seq)
+                        if d is not None:
+                            date_updated.append(d)
+                        merged.append({"seq": seq, "case_number": case.case_number, "kind": kind,
+                                       "report_date": (d or {}).get("new", "")})
                 except Exception as e:
                     errors.append({"seq": seq, "error": str(e)[:300]})
                 continue
@@ -901,6 +959,11 @@ class CaseViewSet(viewsets.ModelViewSet):
                             if item.get("is_urgent") and not target_case.is_urgent:
                                 target_case.is_urgent = True
                                 target_case.save(update_fields=["is_urgent", "updated_at"])
+                            # 2026-12-10（B1）：REUSE（男性补充样本并入原案例）同样同步报告日期
+                            d = _sync_case_report_date(request, target_case,
+                                                       item.get("expected_completion"), seq)
+                            if d is not None:
+                                date_updated.append(d)
                             if made:
                                 log_audit(request, "UPDATE", target_case, changes={
                                     "来源": {"old": "", "new": "巴西导入：复用原案例材料（男性补充样本）"},
@@ -1008,6 +1071,8 @@ class CaseViewSet(viewsets.ModelViewSet):
             "skipped": skipped,
             "errors": errors,
             "merged": merged,
+            "date_updated": [d for d in date_updated if d.get("changed")],
+            "date_skipped": [d for d in date_updated if not d.get("changed")],
             "created_count": len(created),
             "skipped_count": len(skipped),
             "error_count": len(errors),

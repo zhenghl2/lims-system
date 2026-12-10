@@ -156,7 +156,7 @@ export default function NipptRegistration() {
   const [importRows, setImportRows] = useState<any[]>([]);
   const [importChecked, setImportChecked] = useState<Set<string>>(new Set());
   const [importExisting, setImportExisting] = useState<Set<string>>(new Set());
-  const [importKindMap, setImportKindMap] = useState<Record<string, { kind: string; case_number?: string }>>({});
+  const [importKindMap, setImportKindMap] = useState<Record<string, { kind: string; case_number?: string; expected?: string }>>({});
   // 2026-11-03：备注里引用原案例编号（VGBR*）→ 疑父作为补充样本并入原案例，需人工确认
   const [importReuse, setImportReuse] = useState<any[]>([]);
   const [reuseApproved, setReuseApproved] = useState<Set<string>>(new Set());
@@ -404,8 +404,14 @@ export default function NipptRegistration() {
       setImportErrorFiles(d.error_files || []);
       setImportFileName(files.map((f) => f.name).join("、"));
       setImportExisting(new Set(d.existing || []));
-      const kindMap: Record<string, { kind: string; case_number?: string }> = {};
-      for (const ei of (d.existing_info || [])) kindMap[ei.seq] = { kind: ei.kind, case_number: ei.case_number };
+      const kindMap: Record<string, { kind: string; case_number?: string; expected?: string }> = {};
+      for (const ei of (d.existing_info || [])) {
+        kindMap[ei.seq] = {
+          kind: ei.kind,
+          case_number: ei.case_number,
+          expected: ei.expected_completion || "",
+        };
+      }
       setImportKindMap(kindMap);
       const existingSet = new Set<string>(d.existing || []);
       const supSeqs = (d.existing_info || [])
@@ -1728,6 +1734,24 @@ export default function NipptRegistration() {
                     render: (_: any, r: any) => r.fathers.map((f: any) => f.sample_types.join("/")).join("；") },
                   { title: "Sales", dataIndex: "sales_person", width: 70 },
                   { title: "采样日期", dataIndex: "collection_date", width: 100 },
+                  // 2026-12-10（C1）：预览可见「报告日期」，补样/重采行标注 旧值→新值
+                  { title: "报告日期", key: "report_date", width: 150, render: (_: any, r: any) => {
+                      const nv = String(r.expected_completion || "").trim();
+                      const info = importKindMap[r.seq];
+                      if (!nv) return <Text type="secondary">—</Text>;
+                      if (!info) return <Text style={{ fontSize: 12 }}>{nv}</Text>;
+                      const ovRaw = String(info.expected || "").trim();
+                      const ov = /^\d{4}-\d{2}-\d{2}$/.test(ovRaw) ? ovRaw.split("-").reverse().join("/") : ovRaw;
+                      if (ov && ov === nv) {
+                        return <Text type="secondary" style={{ fontSize: 12 }}>{nv}（不变）</Text>;
+                      }
+                      return (
+                        <Space size={2} direction="vertical" style={{ lineHeight: 1.2 }}>
+                          <Tag color="green" style={{ fontSize: 10, margin: 0 }}>将更新 {nv}</Tag>
+                          <Text type="secondary" style={{ fontSize: 10 }}>原值 {ov || "空"}</Text>
+                        </Space>
+                      );
+                    } },
                   { title: "孕周", key: "gw", width: 70,
                     render: (_: any, r: any) => r.gestational_age_weeks ? `${r.gestational_age_weeks}周` : "—" },
                 ]}
@@ -1738,6 +1762,28 @@ export default function NipptRegistration() {
                   批量导入（{importChecked.size} 个Case）
                 </Button>
               </div>
+              {importResult && (importResult.date_updated?.length > 0 || importResult.date_skipped?.length > 0) && (
+                <div style={{ marginTop: 8, padding: "6px 10px", background: "#f6ffed", borderRadius: 6 }}>
+                  <Text strong style={{ fontSize: 12 }}>报告日期</Text>
+                  {importResult.date_updated?.length > 0 && (
+                    <Text style={{ fontSize: 11, marginLeft: 8 }}>
+                      已更新 {importResult.date_updated.length} 条：
+                      {importResult.date_updated.map((d: any, i: number) => (
+                        <span key={i} style={{ marginLeft: 6 }}>
+                          {d.case_number} {d.old || "空"} → <b>{d.new}</b>
+                          {d.published_warning ? <Tag color="orange" style={{ fontSize: 9, marginLeft: 4 }}>报告已发布</Tag> : null}
+                          {d.parsed === false ? <Tag color="red" style={{ fontSize: 9, marginLeft: 4 }}>无法解析</Tag> : null}
+                        </span>
+                      ))}
+                    </Text>
+                  )}
+                  {importResult.date_skipped?.length > 0 && (
+                    <Text type="secondary" style={{ fontSize: 11, marginLeft: 8 }}>
+                      未变 {importResult.date_skipped.length} 条
+                    </Text>
+                  )}
+                </div>
+              )}
               {importResult && importResult.errors?.length > 0 && (
                 <div style={{ marginTop: 8 }}>
                   <Text type="danger" style={{ fontSize: 12 }}>失败明细：</Text>
