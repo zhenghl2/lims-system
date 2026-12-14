@@ -992,6 +992,25 @@ class CaseViewSet(viewsets.ModelViewSet):
                         for f in item["fathers"] if f["name"] and f["name"] != "-"
                     ]
                     mother_dob = parse_d(item["mother_dob"])
+
+                    # 2026-12-14：先按列宽自检，超长时明确告知是哪个字段（DB 原生报错只有
+                    # "value too long for type character varying(50)"，用户会误读成编号太长）
+                    _too_long = []
+                    for _label, _val, _lim in (
+                        ("价格 price", item.get("price"), 100),
+                        ("余额 balance", item.get("balance"), 200),
+                        ("证件号 id_card", item.get("mother_id_card"), 50),
+                        ("管号 tube_no", item.get("mother_tube_no"), 50),
+                        ("快递单号 fedex_no", item.get("fedex_no"), 50),
+                        ("性别 gender_info", item.get("gender_info"), 50),
+                    ):
+                        if _val and len(str(_val)) > _lim:
+                            _too_long.append("%s %d 字符（上限 %d）：%s"
+                                             % (_label, len(str(_val)), _lim, str(_val)[:40]))
+                    if _too_long:
+                        errors.append({"seq": seq, "error": "字段过长 —— " + "；".join(_too_long)})
+                        continue
+
                     create_data = {
                         "mother_name": item["mother_name"],
                         "father_names": father_names,

@@ -93,9 +93,11 @@ class Sample(models.Model):
     physician = models.CharField(max_length=100, blank=True, default="", help_text="Referring physician")
     pregnancy_history = models.CharField(max_length=500, blank=True, default="", help_text="Pregnancy history (gravida/para)")
     fedex_no = models.CharField(max_length=50, blank=True, default="", help_text="FedEx tracking number")
-    price = models.CharField(max_length=50, blank=True, default="", help_text="Price (Brazil-specific)")
+    price = models.CharField(max_length=100, blank=True, default="", help_text="Price (Brazil-specific)")
     sinal = models.CharField(max_length=50, blank=True, default="", help_text="Sinal/deposit (Brazil-specific)")
-    balance = models.CharField(max_length=50, blank=True, default="", help_text="Balance (Brazil-specific)")
+    # 2026-12-14：巴西表 BALANÇO 列常写「570,00 12 CRÉDITO/ 1.570,00 12X CRÉDITO/ 1.850,00 PIX」，
+    # 53 字符 > 原 varchar(50) → 导入报 value too long（用户误以为是外部编号太长）。放宽到 200。
+    balance = models.CharField(max_length=200, blank=True, default="", help_text="Balance (Brazil-specific)")
     gender_info = models.CharField(max_length=50, blank=True, default="", help_text="Gender info / fetal gender (Brazil-specific)")
     report_due_date = models.CharField(max_length=50, blank=True, default="", help_text="Report due date (Brazil-specific)")
     # 2026-11-12（用户口径）：巴西送检表 WD / Remarks 写「10/11 DIAS ÚTEIS」= 加急（标准 15）
