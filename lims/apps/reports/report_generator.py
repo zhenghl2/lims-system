@@ -257,11 +257,13 @@ def apply_brazil_formatting(ctx):
             ctx[r] = RichText(str(val), color="000000", bold=True, font="eastAsia:Times New Roman", size=20)
 
 
-def generate_report(report):
+def generate_report(report, request=None):
     """Generate a DOCX report for the given Report object.
     Returns the file path of the generated report, or None on failure.
+    2026-12-15：request 可选，用于审计（谁触发的生成/重生成）。
     """
     sample = report.sample
+    old_pdf_path = report.pdf_file_path or ""
     sample_source = sample.sample_source or ""
     test_option = sample.test_option or ""
     is_twin = bool(sample.multiple_gestation)
@@ -350,6 +352,16 @@ def generate_report(report):
             logger.warning(f"PDF conversion error: {e}")
 
         logger.info(f"Report generated: {output_path}")
+        # 2026-12-15：生成 / 重生成 留痕（审计，entity_type=report）
+        try:
+            from lims.apps.audit.utils import log_audit
+            log_audit(request, "GENERATE", report,
+                      changes={"pdf_file_path": {"old": old_pdf_path,
+                                                 "new": report.pdf_file_path}},
+                      entity_type="report", entity_repr=report.report_number,
+                      site_id=getattr(report, "site_id", None))
+        except Exception as _e:      # 审计失败不影响出报告
+            logger.warning("report generate audit failed: %s", _e)
         return output_path
 
     except Exception as e:
@@ -357,7 +369,7 @@ def generate_report(report):
         return None
 
 
-def generate_gender_report(report):
+def generate_gender_report(report, request=None):
     """Generate a separate fetal sex report for Brazilian samples."""
     if not getattr(report.sample, "gender_report", False):
         return None
@@ -383,6 +395,14 @@ def generate_gender_report(report):
         tpl.save(output_path)
 
         logger.info(f"Gender report generated: {output_path}")
+        try:
+            from lims.apps.audit.utils import log_audit
+            log_audit(request, "GENERATE", report,
+                      changes={"sex_report_file": {"old": "", "new": file_name}},
+                      entity_type="report", entity_repr=report.report_number,
+                      site_id=getattr(report, "site_id", None))
+        except Exception as _e:
+            logger.warning("gender report audit failed: %s", _e)
         return output_path
     except Exception as e:
         logger.error(f"Failed to generate gender report: {e}", exc_info=True)

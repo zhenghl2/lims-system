@@ -11,6 +11,16 @@ from .models import ReportTemplate, Report, ElectronicSignature
 from .serializers import ReportTemplateSerializer, ReportSerializer, ReportListSerializer
 
 
+def _report_audit(request, report, action, changes):
+    """2026-12-15：报告模块统一审计（AuditLog 防篡改哈希链）。
+    谁 / 何时 / 哪份报告 / 改了什么（old→new）→ /audit 页 & 报告「记录」抽屉。
+    """
+    from lims.apps.audit.utils import log_audit
+    log_audit(request, action, report, changes=changes,
+              entity_type="report", entity_repr=report.report_number,
+              site_id=getattr(report, "site_id", None))
+
+
 class ReportTemplateViewSet(viewsets.ModelViewSet):
     """Manage report templates."""
     permission_classes = [permissions.IsAuthenticated]
@@ -73,16 +83,23 @@ class ReportViewSet(viewsets.ModelViewSet):
         if not reviewer.check_password(password):
             return Response({"error": "密码错误"}, status=400)
 
+        old_status = report.status
+        old_reviewer = report.reviewed_by.first_name if report.reviewed_by else ""
         report.status = "REVIEWED"
         report.reviewed_by = reviewer
         report.reviewed_at = timezone.now()
         report.save(update_fields=["status", "reviewed_by", "reviewed_at"])
+        _report_audit(request, report, "REVIEW", {
+            "status": {"old": old_status, "new": "REVIEWED"},
+            "reviewed_by": {"old": old_reviewer, "new": reviewer.first_name or reviewer.username},
+            "reviewed_at": {"old": "", "new": report.reviewed_at.isoformat()},
+        })
 
         # Generate report DOCX after review
         try:
             from .report_generator import generate_report, generate_gender_report
-            generate_report(report)
-            generate_gender_report(report)
+            generate_report(report, request=request)
+            generate_gender_report(report, request=request)
         except Exception as e:
             import logging
             logging.getLogger("lims.reports").warning(f"Report generation skipped: {e}")
@@ -106,6 +123,9 @@ class ReportViewSet(viewsets.ModelViewSet):
         if not verifier.check_password(password):
             return Response({"error": "密码错误"}, status=400)
 
+        old_status = report.status
+        old_verifier = report.verified_by.first_name if report.verified_by else ""
+        old_sample_status = report.sample.status
         report.status = "RELEASED"
         report.verified_by = verifier
         report.verified_at = timezone.now()
@@ -115,6 +135,12 @@ class ReportViewSet(viewsets.ModelViewSet):
         # Mark sample as REPORTED
         report.sample.status = "REPORTED"
         report.sample.save(update_fields=["status", "updated_at"])
+        _report_audit(request, report, "VERIFY", {
+            "status": {"old": old_status, "new": "RELEASED"},
+            "verified_by": {"old": old_verifier, "new": verifier.first_name or verifier.username},
+            "released_at": {"old": "", "new": report.released_at.isoformat()},
+            "sample_status": {"old": old_sample_status, "new": "REPORTED"},
+        })
         return Response(ReportListSerializer(report).data)
 
     @action(detail=True, methods=["post"])
@@ -123,10 +149,16 @@ class ReportViewSet(viewsets.ModelViewSet):
         password = request.data.get("password", "")
         if not password or not request.user.check_password(password):
             return Response({"error": "密码错误"}, status=400)
+        old_status = report.status
         report.status = "SIGNED"
         report.signed_by = request.user
         report.signed_at = timezone.now()
         report.save(update_fields=["status", "signed_by", "signed_at"])
+        _report_audit(request, report, "SIGN", {
+            "status": {"old": old_status, "new": "SIGNED"},
+            "signed_by": {"old": "", "new": request.user.first_name or request.user.username},
+            "signed_at": {"old": "", "new": report.signed_at.isoformat()},
+        })
         return Response({"status": "SIGNED"})
 
     @action(detail=True, methods=["post"])
@@ -174,8 +206,12 @@ class ReportViewSet(viewsets.ModelViewSet):
             "generated_at": timezone.now().isoformat(),
             "generated_by": f"{request.user.first_name} {request.user.last_name}".strip() or request.user.username,
         }
+        old_gen = str((report.content or {}).get("generated_at") or "")
         report.content = content
         report.save(update_fields=["content", "updated_at"])
+        _report_audit(request, report, "GENERATE", {
+            "content.generated_at": {"old": old_gen, "new": str(content.get("generated_at") or "")},
+        })
         return Response(ReportSerializer(report).data)
 
     @action(detail=True, methods=["get"])
@@ -211,12 +247,17 @@ class ReportViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"])
     def release(self, request, pk=None):
         report = self.get_object()
+        old_status = report.status
         report.status = "RELEASED"
         report.released_at = timezone.now()
         report.save(update_fields=["status", "released_at"])
         # Mark sample as REPORTED when report is released
         report.sample.status = "REPORTED"
         report.sample.save(update_fields=["status", "updated_at"])
+        _report_audit(request, report, "RELEASE", {
+            "status": {"old": old_status, "new": "RELEASED"},
+            "released_at": {"old": "", "new": report.released_at.isoformat()},
+        })
         return Response({"status": "RELEASED"})
 
     # ── 2026-12-10：报告模块按生信批次组织 ─────────────────────────────
@@ -242,6 +283,45 @@ class ReportViewSet(viewsets.ModelViewSet):
         if batch_number:
             return qs.filter(content__batch_number=batch_number).order_by("report_number")
         return None
+
+    # ── 2026-12-15：报告操作记录（审计）────────────────────────────────
+    @action(detail=True, methods=["get"])
+    def logs(self, request, pk=None):
+        """GET /api/v1/reports/{id}/logs/ → 该报告的操作记录（审计日志，时间倒序）"""
+        report = self.get_object()
+        from lims.apps.audit.models import AuditLog
+        from lims.apps.audit.serializers import AuditLogSerializer
+        qs = AuditLog.objects.filter(entity_type="report", entity_id=report.id).order_by("-timestamp", "-id")[:200]
+        return Response(AuditLogSerializer(qs, many=True).data)
+
+    def perform_update(self, serializer):
+        """PATCH/PUT /reports/{id}/ 直接改报告也要留痕（此前可绕过审核流程）。"""
+        report = self.get_object()
+        old_content = report.content if isinstance(report.content, dict) else {}
+        before = {f: getattr(report, f, None) for f in
+                  ("status", "amendment_reason", "pdf_file_path", "version_number")}
+        instance = serializer.save()
+        changes = {}
+        for f, old in before.items():
+            new = getattr(instance, f, None)
+            if str(old) != str(new):
+                changes[f] = {"old": old, "new": new}
+        new_content = instance.content if isinstance(instance.content, dict) else {}
+        diff_keys = sorted(k for k in set(old_content) | set(new_content)
+                           if old_content.get(k) != new_content.get(k))
+        if diff_keys:
+            changes["content.keys"] = {"old": "", "new": ", ".join(diff_keys)[:300]}
+        if changes:
+            _report_audit(self.request, instance, "UPDATE", changes)
+
+    def perform_destroy(self, instance):
+        """DELETE /reports/{id}/ 删除报告留痕（含报告号/状态/样本号快照）。"""
+        _report_audit(self.request, instance, "DELETE", {
+            "report_number": {"old": instance.report_number, "new": ""},
+            "status": {"old": instance.status, "new": ""},
+            "sample": {"old": getattr(instance.sample, "sample_id", ""), "new": ""},
+        })
+        instance.delete()
 
     @action(detail=False, methods=["get"], url_path="bio_batches")
     def bio_batches(self, request):
@@ -337,15 +417,21 @@ class ReportViewSet(viewsets.ModelViewSet):
                 skipped.append({"report_number": rep.report_number, "status": rep.status})
                 continue
             try:
+                old_status = rep.status
                 rep.status = "REVIEWED"
                 rep.reviewed_by = reviewer
                 rep.reviewed_at = timezone.now()
                 rep.save(update_fields=["status", "reviewed_by", "reviewed_at", "updated_at"])
+                _report_audit(request, rep, "REVIEW", {
+                    "status": {"old": old_status, "new": "REVIEWED"},
+                    "reviewed_by": {"old": "", "new": reviewer.first_name or reviewer.username},
+                    "reviewed_at": {"old": "", "new": rep.reviewed_at.isoformat()},
+                })
                 docx_ok, docx_err = True, ""
                 try:
                     from .report_generator import generate_report, generate_gender_report
-                    generate_report(rep)
-                    generate_gender_report(rep)
+                    generate_report(rep, request=request)
+                    generate_gender_report(rep, request=request)
                 except Exception as e:      # DOCX 失败不回滚复核状态，但必须报出来
                     docx_ok, docx_err = False, str(e)[:200]
                 reviewed.append({"id": str(rep.id), "report_number": rep.report_number,
@@ -378,6 +464,8 @@ class ReportViewSet(viewsets.ModelViewSet):
                 continue
             try:
                 now = timezone.now()
+                old_status = rep.status
+                old_sample_status = rep.sample.status
                 rep.status = "RELEASED"
                 rep.verified_by = verifier
                 rep.verified_at = now
@@ -386,6 +474,12 @@ class ReportViewSet(viewsets.ModelViewSet):
                                         "released_at", "updated_at"])
                 rep.sample.status = "REPORTED"
                 rep.sample.save(update_fields=["status", "updated_at"])
+                _report_audit(request, rep, "VERIFY", {
+                    "status": {"old": old_status, "new": "RELEASED"},
+                    "verified_by": {"old": "", "new": verifier.first_name or verifier.username},
+                    "released_at": {"old": "", "new": now.isoformat()},
+                    "sample_status": {"old": old_sample_status, "new": "REPORTED"},
+                })
                 verified.append({"id": str(rep.id), "report_number": rep.report_number})
             except Exception as e:
                 failed.append({"report_number": rep.report_number, "error": str(e)[:200]})
@@ -444,8 +538,14 @@ class ReportViewSet(viewsets.ModelViewSet):
                 continue
             try:
                 sample = Sample.objects.get(id=sample_id, is_deleted=False)
+                old_send = sample.send_report_id or ""
                 sample.send_report_id = send_id
                 sample.save(update_fields=["send_report_id", "updated_at"])
+                if (send_id or "") != old_send:
+                    for _rep in Report.objects.filter(sample=sample):
+                        _report_audit(request, _rep, "UPDATE", {
+                            "send_report_id": {"old": old_send, "new": send_id},
+                        })
                 updated.append({"sample_id": sample_id, "send_report_id": send_id})
             except Sample.DoesNotExist:
                 errors.append({"sample_id": sample_id, "error": "Sample not found"})

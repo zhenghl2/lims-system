@@ -80,7 +80,7 @@ def _sync_index_report_codes(batch):
 _BIO_FAIL_VALUES = {"FAIL", "低浓度", "高GC", "数据量不足", "多条染色体临界", "其他"}
 
 
-def _create_reports_for_bioinformatics(batch, user):
+def _create_reports_for_bioinformatics(batch, user, request=None):
     """2026-11-10：生信批次完成后，自动为样本建报告草稿（DRAFT），
     这样样本直接出现在报告模块，可以直接审核并生成报告。
     跳过：QC 质控样本、生信失败/QC 不合格样本。已存在报告的不重复建。"""
@@ -158,7 +158,7 @@ def _create_reports_for_bioinformatics(batch, user):
             sample.send_report_id = sample.external_id.strip()
             sample.save(update_fields=["send_report_id", "updated_at"])
 
-        Report.objects.create(
+        rep = Report.objects.create(
             report_number="RPT-%s-%04d" % (today, seq),
             sample=sample,
             run_sample=None,          # 新分步流程没有 RunSample
@@ -166,6 +166,17 @@ def _create_reports_for_bioinformatics(batch, user):
             site=site,
             content=content,
         )
+        # 2026-12-15：自动建报告草稿 → 审计（报告「记录」抽屉）
+        try:
+            from lims.apps.audit.utils import log_audit
+            log_audit(request, "CREATE", rep, changes={
+                "report_number": {"old": "", "new": rep.report_number},
+                "batch_number": {"old": "", "new": batch.batch_number},
+                "sample": {"old": "", "new": sample.sample_id},
+            }, entity_type="report", entity_repr=rep.report_number,
+                site_id=getattr(rep, "site_id", None))
+        except Exception:
+            pass
         created += 1
         eligible.append(sample.id)
 
@@ -404,7 +415,7 @@ class _StepBatchViewSet(viewsets.GenericViewSet,
             if self.COMPLETE_STATUS == "BIOINFORMATICS":
                 # 2026-11-10：生信完成 → 自动生成报告草稿，样本进报告模块
                 reports_created, reports_skipped, report_sample_ids = \
-                    _create_reports_for_bioinformatics(batch, request.user)
+                    _create_reports_for_bioinformatics(batch, request.user, request=request)
                 # 只有真正出了报告的样本推进到 COMPLETED；QC/生信失败样本保持原状态
                 if report_sample_ids:
                     Sample.objects.filter(id__in=report_sample_ids).update(

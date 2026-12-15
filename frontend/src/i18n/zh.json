@@ -1340,7 +1340,12 @@
       "reportNumber": "报告编号",
       "accessioningId": "接收编号",
       "reviewedBy": "复核人",
-      "verifiedBy": "验证人"
+      "verifiedBy": "验证人",
+      "logsTitle": "操作记录",
+      "logsBtn": "记录",
+      "logsEmpty": "暂无记录",
+      "logsFail": "获取操作记录失败",
+      "logsSystem": "系统/脚本"
     },
     "signer": {
       "selectSigner": "请选择签名人",

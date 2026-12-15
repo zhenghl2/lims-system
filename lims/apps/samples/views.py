@@ -163,6 +163,30 @@ def _parse_due_date(raw):
     return None
 
 
+def _audit_report_fields(request, sample, before):
+    """2026-12-15：样本上「报告会展示的字段」（医院/诊所、发送报告ID）被改时，
+    挂到该样本的报告日志（AuditLog entity_type=report，报告「记录」抽屉可见）。"""
+    try:
+        fields = ("ordering_facility", "send_report_id")
+        sample.refresh_from_db(fields=list(fields))
+        changes = {}
+        for f in fields:
+            old = before.get(f, "") or ""
+            new = getattr(sample, f, "") or ""
+            if str(old) != str(new):
+                changes[f] = {"old": old, "new": new}
+        if not changes:
+            return
+        from lims.apps.reports.models import Report
+        from lims.apps.audit.utils import log_audit
+        for rep in Report.objects.filter(sample=sample):
+            log_audit(request, "UPDATE", rep, changes=changes,
+                      entity_type="report", entity_repr=rep.report_number,
+                      site_id=getattr(rep, "site_id", None))
+    except Exception:
+        pass
+
+
 class SampleViewSet(viewsets.ModelViewSet):
     """CRUD + actions for samples."""
     permission_classes = [IsAuthenticated, IsSiteScoped]
@@ -274,6 +298,8 @@ class SampleViewSet(viewsets.ModelViewSet):
         - 撞号：默认 409 + 明细（前端弹窗让操作者选）；allow_duplicates=true → 自动加 R1/R2 并标记重采。
         """
         sample = self.get_object()
+        # 2026-12-15：报告页内联字段（医院/诊所、发送报告ID）改动 → 写报告日志
+        _audited_before = {f: getattr(sample, f, "") or "" for f in ("ordering_facility", "send_report_id")}
         allow_dup = _as_bool(request.data.get("allow_duplicates"))
         data = request.data.copy() if hasattr(request.data, "copy") else dict(request.data)
 
@@ -292,6 +318,7 @@ class SampleViewSet(viewsets.ModelViewSet):
                 resp = super().update(request, *args, **kwargs)
                 sample.refresh_from_db()
                 _mark_resample(sample, dup)
+                _audit_report_fields(request, sample, _audited_before)
                 return resp
 
         new_ext = str(data.get("external_id") or "").strip()
@@ -308,9 +335,12 @@ class SampleViewSet(viewsets.ModelViewSet):
                 resp = super().update(request, *args, **kwargs)
                 sample.refresh_from_db()
                 _mark_resample(sample, dup2)
+                _audit_report_fields(request, sample, _audited_before)
                 return resp
 
-        return super().update(request, *args, **kwargs)
+        resp = super().update(request, *args, **kwargs)
+        _audit_report_fields(request, sample, _audited_before)
+        return resp
 
     @transaction.atomic
     def create(self, request, *args, **kwargs):

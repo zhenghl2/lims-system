@@ -1,11 +1,12 @@
 import { useState, useEffect } from "react";
 import {
   Table, Card, Typography, Tag, Button, Modal, Select, Input,
-  Space, message, Descriptions, Dropdown, Tooltip, Alert, Empty
+  Space, message, Descriptions, Dropdown, Tooltip, Alert, Empty, Drawer, Timeline, Spin
 } from "antd";
 import { ReloadOutlined, CheckCircleOutlined, SafetyCertificateOutlined, DownloadOutlined,
   FileWordOutlined, FilePdfOutlined, EditOutlined, MenuFoldOutlined,
-  MenuUnfoldOutlined } from "@ant-design/icons";
+  MenuUnfoldOutlined, HistoryOutlined } from "@ant-design/icons";
+import dayjs from "dayjs";
 import { reportsApi } from "../api";
 import api from "../api/client";
 import { useTranslation } from "../i18n/useTranslation";
@@ -23,6 +24,18 @@ const REVIEWERS = [
 const STATUS_COLOR: Record<string, string> = {
   DRAFT: "default", REVIEWED: "blue", VERIFIED: "purple",
   SIGNED: "orange", RELEASED: "green",
+};
+
+// 2026-12-15：报告「操作记录」标签/颜色（AuditLog.action）
+const LOG_ACTION: Record<string, { label: string; color: string }> = {
+  CREATE: { label: "新建报告", color: "green" },
+  UPDATE: { label: "修改", color: "blue" },
+  REVIEW: { label: "审核", color: "orange" },
+  VERIFY: { label: "验证", color: "geekblue" },
+  SIGN: { label: "签名", color: "purple" },
+  RELEASE: { label: "发布", color: "lime" },
+  GENERATE: { label: "生成文件", color: "cyan" },
+  DELETE: { label: "删除", color: "red" },
 };
 
 const TEST_OPTION_LETTER: Record<string, string> = {
@@ -133,6 +146,10 @@ export default function NiptReports() {
   // Inline edit state
   const [editingCell, setEditingCell] = useState<string>("");
   const [editingFacility, setEditingFacility] = useState<string>("");
+  // 2026-12-15：报告操作记录抽屉
+  const [logDrawer, setLogDrawer] = useState<{ open: boolean; report: any; logs: any[]; loading: boolean }>({
+    open: false, report: null, logs: [], loading: false,
+  });
 
   // ── 2026-12-10：按生信批次展示 + 批次复核/验证 ──
   const [batches, setBatches] = useState<any[]>([]);
@@ -275,6 +292,18 @@ export default function NiptReports() {
       setReports(prev => prev.map(r => r.id === reportId ? { ...r, send_report_id: trimmed } : r));
     } catch (e: any) {
       message.error(e?.response?.data?.error || "Update failed");
+    }
+  };
+
+  // 2026-12-15：打开某份报告的「操作记录」抽屉
+  const openLogs = async (r: any) => {
+    setLogDrawer({ open: true, report: r, logs: [], loading: true });
+    try {
+      const res: any = await api.get(`/reports/${r.id}/logs/`);
+      setLogDrawer({ open: true, report: r, logs: res.data || [], loading: false });
+    } catch (e: any) {
+      message.error(e?.response?.data?.error || t("nipt.reports.logsFail"));
+      setLogDrawer(prev => ({ ...prev, loading: false }));
     }
   };
 
@@ -599,6 +628,14 @@ export default function NiptReports() {
         }
         return null;
       },
+    },
+    {
+      title: t("nipt.reports.logsTitle"), key: "logs", width: 78, align: "center" as const,
+      render: (_: any, r: any) => (
+        <Button size="small" type="link" icon={<HistoryOutlined />} onClick={() => openLogs(r)} style={{ padding: 0 }}>
+          {t("nipt.reports.logsBtn")}
+        </Button>
+      ),
     },
     {
       title: t("nipt.reports.reviewedBy"), key: "review", width: 160,
@@ -935,6 +972,55 @@ export default function NiptReports() {
       >
         {chainModal && chainModal.detail}
       </Modal>
+
+      {/* 2026-12-15：报告操作记录（谁 / 何时 / 改了什么） */}
+      <Drawer
+        title={`${t("nipt.reports.logsTitle")} — ${logDrawer.report?.report_number || ""}`}
+        width={560}
+        open={logDrawer.open}
+        onClose={() => setLogDrawer({ open: false, report: null, logs: [], loading: false })}
+      >
+        {logDrawer.loading ? (
+          <div style={{ textAlign: "center", padding: 40 }}><Spin /></div>
+        ) : logDrawer.logs.length === 0 ? (
+          <Empty description={t("nipt.reports.logsEmpty")} />
+        ) : (
+          <Timeline
+            items={logDrawer.logs.map((lg: any) => {
+              const meta = LOG_ACTION[lg.action] || { label: lg.action, color: "gray" };
+              const changes = lg.changes || {};
+              const keys = Object.keys(changes);
+              return {
+                color: meta.color,
+                children: (
+                  <div style={{ marginBottom: 4 }}>
+                    <Space size={8} wrap>
+                      <Tag color={meta.color}>{meta.label}</Tag>
+                      <Text style={{ fontSize: 12 }}>{dayjs(lg.timestamp).format("YYYY-MM-DD HH:mm:ss")}</Text>
+                    </Space>
+                    <div style={{ fontSize: 12, marginTop: 2 }}>
+                      <Text strong>{lg.user_email || t("nipt.reports.logsSystem")}</Text>
+                    </div>
+                    {keys.length > 0 && (
+                      <div style={{ marginTop: 4 }}>
+                        {(Object.entries(changes) as [string, any][]).map(([field, v]) => (
+                          <div key={field} style={{ fontSize: 12, lineHeight: "20px" }}>
+                            <Text code style={{ fontSize: 11 }}>{field}</Text>
+                            {" : "}
+                            <Text type="secondary" delete={!!v?.old}>{String(v?.old ?? "") || "—"}</Text>
+                            {" → "}
+                            <Text strong>{String(v?.new ?? "") || "—"}</Text>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ),
+              };
+            })}
+          />
+        )}
+      </Drawer>
     </div>
   );
 }

@@ -1338,7 +1338,12 @@
       "reportNumber": "Report #",
       "accessioningId": "Accessioning ID",
       "reviewedBy": "Reviewed By",
-      "verifiedBy": "Verified By"
+      "verifiedBy": "Verified By",
+      "logsTitle": "Activity Log",
+      "logsBtn": "Logs",
+      "logsEmpty": "No records yet",
+      "logsFail": "Failed to load logs",
+      "logsSystem": "System/Script"
     },
     "signer": {
       "selectSigner": "Please select signer",

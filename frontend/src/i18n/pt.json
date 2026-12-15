@@ -1338,7 +1338,12 @@
       "reportNumber": "Relatório #",
       "accessioningId": "ID de Acesso",
       "reviewedBy": "Revisado Por",
-      "verifiedBy": "Verificado Por"
+      "verifiedBy": "Verificado Por",
+      "logsTitle": "Registo de Atividades",
+      "logsBtn": "Registo",
+      "logsEmpty": "Sem registos",
+      "logsFail": "Falha ao carregar o registo",
+      "logsSystem": "Sistema/Script"
     },
     "signer": {
       "selectSigner": "Selecione o assinante",
