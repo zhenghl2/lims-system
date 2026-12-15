@@ -14,7 +14,7 @@ const { Title, Text } = Typography;
 
 const REVIEWERS = [
   { value: "叶秀清", label: "叶秀清" },
-  { value: "张云红", label: "张云红" },
+  { value: "庄云红", label: "庄云红" },
   { value: "吴梦婷", label: "吴梦婷" },
   { value: "陈宇佳", label: "陈宇佳" },
 ];
