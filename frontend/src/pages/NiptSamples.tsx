@@ -113,6 +113,7 @@ const ALL_COLUMNS: Array<{key:string;title:string;dataIndex:string;width:number;
   { key: "balance", title: "Balance", dataIndex: "balance", visible: true, width: 80, render: (v: string) => v || "-" },
   { key: "gender_info", title: "Gender Info", dataIndex: "gender_info", visible: true, width: 100, render: (v: string) => v || "-" },
   { key: "report_due_date", title: "Report Due Date", dataIndex: "report_due_date", visible: true, width: 120, render: (v: string) => v || "-" },
+  { key: "report_date", title: "Report Date", dataIndex: "report_date", visible: true, width: 110, render: (v: string) => v || "-" },
   { key: "zscore_21", title: "Z21", dataIndex: "zscore_21", visible: true, width: 70, render: (v: number) => v?.toFixed(3) || "-" },
   { key: "zscore_18", title: "Z18", dataIndex: "zscore_18", visible: true, width: 70, render: (v: number) => v?.toFixed(3) || "-" },
   { key: "zscore_13", title: "Z13", dataIndex: "zscore_13", visible: true, width: 70, render: (v: number) => v?.toFixed(3) || "-" },
@@ -223,7 +224,7 @@ export default function NiptSamples() {
     report_code: "reportCode", send_report_id: "sendReportId",
     lmp: "lastMenstrualPeriod", hospital: "hospital", twins: "twin",
     ivf: "ivf", pregnancy_history: "pregHistory", diagnosis: "diagnosis",
-    fedex: "fedexNo", price: "price", sinal: "sinal", balance: "balance", gender_info: "genderInfo", report_due_date: "reportDueDate", all_chrom: "allChrom", fetal_fraction: "ffPercent",
+    fedex: "fedexNo", price: "price", sinal: "sinal", balance: "balance", gender_info: "genderInfo", report_due_date: "reportDueDate", report_date: "reportDate", all_chrom: "allChrom", fetal_fraction: "ffPercent",
     gender: "sex", other: "other", registration_time: "registrationTime", image: "image",
   };
   const visibleCols = colConfig.filter(c => c.visible).map(c => ({
@@ -397,6 +398,7 @@ export default function NiptSamples() {
     balance: values.balance || "",
     gender_info: values.gender_info || "",
     report_due_date: values.report_due_date || "",
+    report_date: values.report_date ? dayjs(values.report_date).format("YYYY-MM-DD") : undefined,
     recollected_from_vg_id: values.recollected_from_vg_id || "",
   });
 
@@ -761,6 +763,7 @@ export default function NiptSamples() {
           <Space style={{ display: "flex" }} wrap>
             <Form.Item name="collection_date" label={t("nipt.samples.collectionDateLabel")}><DatePicker style={{ width: 160 }} /></Form.Item>
             <Form.Item name="acceptance_date" label={t("nipt.samples.acceptanceDateLabel")} initialValue={dayjs()}><DatePicker style={{ width: 160 }} /></Form.Item>
+            <Form.Item name="report_date" label={t("nipt.samples.reportDate")}><DatePicker style={{ width: 160 }} /></Form.Item>
             <Form.Item name="physician" label={t("nipt.samples.physicianLabel")}><Input style={{ width: 160 }} /></Form.Item>
           </Space>
           <Space style={{ display: "flex" }} wrap>

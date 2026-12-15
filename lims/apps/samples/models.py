@@ -100,6 +100,8 @@ class Sample(models.Model):
     balance = models.CharField(max_length=200, blank=True, default="", help_text="Balance (Brazil-specific)")
     gender_info = models.CharField(max_length=50, blank=True, default="", help_text="Gender info / fetal gender (Brazil-specific)")
     report_due_date = models.CharField(max_length=50, blank=True, default="", help_text="Report due date (Brazil-specific)")
+    # 2026-12-15：报告上的「Date of Report」；空 → 回退 released_at / 生成时间（原逻辑不变）
+    report_date = models.DateField(null=True, blank=True, help_text="Date of Report shown on report (overrides released_at/generation time)")
     # 2026-11-12（用户口径）：巴西送检表 WD / Remarks 写「10/11 DIAS ÚTEIS」= 加急（标准 15）
     is_urgent = models.BooleanField(default=False, db_index=True, help_text="Rush / urgent (Brazil planilha prazo)")
     acceptance_date = models.DateField(null=True, blank=True, help_text="Sample acceptance date")

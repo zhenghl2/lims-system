@@ -923,6 +923,7 @@
       "balance": "Balance",
       "genderInfo": "额外信息",
       "reportDueDate": "报告截止日期",
+      "reportDate": "报告日期",
       "image": "图片"
     },
     "receiving": {
@@ -1341,6 +1342,7 @@
       "accessioningId": "接收编号",
       "reviewedBy": "复核人",
       "verifiedBy": "验证人",
+      "reportDate": "报告日期",
       "logsTitle": "操作记录",
       "logsBtn": "记录",
       "logsEmpty": "暂无记录",

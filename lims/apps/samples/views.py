@@ -167,7 +167,7 @@ def _audit_report_fields(request, sample, before):
     """2026-12-15：样本上「报告会展示的字段」（医院/诊所、发送报告ID）被改时，
     挂到该样本的报告日志（AuditLog entity_type=report，报告「记录」抽屉可见）。"""
     try:
-        fields = ("ordering_facility", "send_report_id")
+        fields = ("ordering_facility", "send_report_id", "report_date")
         sample.refresh_from_db(fields=list(fields))
         changes = {}
         for f in fields:
@@ -299,7 +299,7 @@ class SampleViewSet(viewsets.ModelViewSet):
         """
         sample = self.get_object()
         # 2026-12-15：报告页内联字段（医院/诊所、发送报告ID）改动 → 写报告日志
-        _audited_before = {f: getattr(sample, f, "") or "" for f in ("ordering_facility", "send_report_id")}
+        _audited_before = {f: getattr(sample, f, "") or "" for f in ("ordering_facility", "send_report_id", "report_date")}
         allow_dup = _as_bool(request.data.get("allow_duplicates"))
         data = request.data.copy() if hasattr(request.data, "copy") else dict(request.data)
 

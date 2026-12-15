@@ -134,8 +134,15 @@ def build_context(report):
     ctx["Acceptance_Date"] = sample.acceptance_date
     ctx["DOB"] = sample.patient_dob
     ctx["Last_Menstrual_Period"] = sample.last_menstrual_period
-    ctx["Report_Date"] = (report.released_at or datetime.now()).strftime("%Y-%m-%d")
-    ctx["Actua_Report_Date"] = (report.released_at or datetime.now()).strftime("%Y-%m-%d")
+    # 2026-12-15：报告日期优先取 sample.report_date（报告模块/登记表可填）；
+    # 没填 → 原逻辑不变：released_at 或 生成这一刻（巴西格式/回退逻辑保持原样）
+    _rdate = getattr(sample, "report_date", None)
+    if _rdate:
+        _rdate_str = _rdate.strftime("%Y-%m-%d")
+    else:
+        _rdate_str = (report.released_at or datetime.now()).strftime("%Y-%m-%d")
+    ctx["Report_Date"] = _rdate_str
+    ctx["Actua_Report_Date"] = _rdate_str
 
     # ── Bioinformatics data ──
     bio = {}

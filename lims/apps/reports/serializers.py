@@ -25,6 +25,7 @@ class ReportSampleFieldsMixin(serializers.Serializer):
     clinical_diagnosis = serializers.CharField(source="sample.clinical_diagnosis", read_only=True, default="")
     last_menstrual_period = serializers.DateField(source="sample.last_menstrual_period", read_only=True, default=None)
     ordering_facility = serializers.CharField(source="sample.ordering_facility", read_only=True, default="")
+    report_date = serializers.DateField(source="sample.report_date", read_only=True, default=None)
     panel_code = serializers.SerializerMethodField()
     reviewed_by_name = serializers.SerializerMethodField()
     verified_by_name = serializers.SerializerMethodField()
@@ -74,7 +75,7 @@ class ReportListSerializer(ReportSampleFieldsMixin, serializers.ModelSerializer)
             "collection_date", "acceptance_date", "physician", "id_card",
             "patient_dob", "gestational_weeks", "report_code", "send_report_id",
             "age", "multiple_gestation", "ivf_status", "pregnancy_history",
-            "clinical_diagnosis", "last_menstrual_period", "ordering_facility", "panel_code",
+            "clinical_diagnosis", "last_menstrual_period", "ordering_facility", "report_date", "panel_code",
             "status", "version_number",
             "reviewed_by", "reviewed_by_name", "reviewed_at",
             "verified_by", "verified_by_name", "verified_at",

@@ -99,6 +99,7 @@ class SampleSerializer(DerivedStageMixin, serializers.ModelSerializer):
             "gestational_weeks",
             "multiple_gestation",
             "ivf_status",
+            "report_date",
         ]
         read_only_fields = ["sample_id", "image", "transport_time_days", "status", "site", "created_by", "movements_count"]
 
@@ -198,9 +199,10 @@ class SampleReceiveSerializer(serializers.ModelSerializer):
             "sample_source", "institution_sample_id",
             "hpv_sample_type", "test_item",
             "ordering_physician", "ordering_facility",
-            "physician", "report_code", "send_report_id",
+            "physician",            "report_code", "send_report_id",
             "last_menstrual_period", "pregnancy_history", "fedex_no",
             "price", "sinal", "balance", "gender_info", "report_due_date",
+            "report_date",
             "is_urgent",
             "collection_date", "collection_time", "receipt_temp", "consent_given",
             "receipt_date", "receipt_time",
@@ -225,6 +227,7 @@ class SampleReceiveSerializer(serializers.ModelSerializer):
             "report_code": {"required": False, "allow_blank": True},
             "send_report_id": {"required": False, "allow_blank": True},
             "last_menstrual_period": {"required": False, "allow_null": True},
+            "report_date": {"required": False, "allow_null": True},
             "pregnancy_history": {"required": False, "allow_blank": True},
             "fedex_no": {"required": False, "allow_blank": True},
             "receipt_temp": {"required": False, "allow_blank": True},

@@ -923,6 +923,7 @@
       "balance": "Balance",
       "genderInfo": "Gender",
       "reportDueDate": "Report Due Date",
+      "reportDate": "Report Date",
       "image": "Image"
     },
     "receiving": {
@@ -1339,6 +1340,7 @@
       "accessioningId": "Accessioning ID",
       "reviewedBy": "Reviewed By",
       "verifiedBy": "Verified By",
+      "reportDate": "Report Date",
       "logsTitle": "Activity Log",
       "logsBtn": "Logs",
       "logsEmpty": "No records yet",

@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import {
-  Table, Card, Typography, Tag, Button, Modal, Select, Input,
+  Table, Card, Typography, Tag, Button, Modal, Select, Input, DatePicker,
   Space, message, Descriptions, Dropdown, Tooltip, Alert, Empty, Drawer, Timeline, Spin
 } from "antd";
 import { ReloadOutlined, CheckCircleOutlined, SafetyCertificateOutlined, DownloadOutlined,
@@ -146,6 +146,7 @@ export default function NiptReports() {
   // Inline edit state
   const [editingCell, setEditingCell] = useState<string>("");
   const [editingFacility, setEditingFacility] = useState<string>("");
+  const [editingReportDate, setEditingReportDate] = useState<string>("");
   // 2026-12-15：报告操作记录抽屉
   const [logDrawer, setLogDrawer] = useState<{ open: boolean; report: any; logs: any[]; loading: boolean }>({
     open: false, report: null, logs: [], loading: false,
@@ -314,6 +315,18 @@ export default function NiptReports() {
     try {
       await api.patch(`/samples/${sampleId}/`, { ordering_facility: trimmed });
       setReports(prev => prev.map(r => r.id === reportId ? { ...r, ordering_facility: trimmed } : r));
+    } catch (e: any) {
+      message.error(e?.response?.data?.error || "Update failed");
+    }
+  };
+
+  // 2026-12-15：报告日期 内联编辑 → PATCH 样本 report_date（空 = 回退默认：released_at / 生成时间）
+  const handleSaveReportDate = async (reportId: string, sampleId: string, value: string) => {
+    setEditingReportDate("");
+    const val = (value || "").trim();
+    try {
+      await api.patch(`/samples/${sampleId}/`, { report_date: val || null });
+      setReports(prev => prev.map(r => r.id === reportId ? { ...r, report_date: val || null } : r));
     } catch (e: any) {
       message.error(e?.response?.data?.error || "Update failed");
     }
@@ -572,6 +585,34 @@ export default function NiptReports() {
               <EditOutlined style={{ marginLeft: 4, fontSize: 10, color: "#999" }} />
             </span>
           </Tooltip>
+        );
+      }
+    },
+    {
+      // 2026-12-15：报告日期（Date of Report）—— 内联可编辑；空 = 走原逻辑（released_at / 生成时间）
+      title: t("nipt.reports.reportDate"), dataIndex: "report_date", width: 120,
+      render: (v: any, r: any) => {
+        if (editingReportDate === r.id) {
+          return (
+            <DatePicker
+              size="small"
+              autoFocus
+              defaultOpen
+              allowClear
+              format="YYYY-MM-DD"
+              defaultValue={v ? dayjs(v) : null}
+              style={{ width: 118 }}
+              onChange={(d: any) => handleSaveReportDate(r.id, r.sample, d ? d.format("YYYY-MM-DD") : "")}
+              onBlur={() => { if (editingReportDate === r.id) setEditingReportDate(""); }}
+              onKeyDown={(e: any) => { if (e.key === "Escape") setEditingReportDate(""); }}
+            />
+          );
+        }
+        return (
+          <span onClick={() => setEditingReportDate(r.id)} style={{ cursor: "pointer", whiteSpace: "nowrap" }}>
+            {v || <Text type="secondary">—</Text>}
+            <EditOutlined style={{ marginLeft: 4, fontSize: 10, color: "#999" }} />
+          </span>
         );
       }
     },
