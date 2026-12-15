@@ -17,6 +17,7 @@ const REVIEWERS = [
   { value: "庄云红", label: "庄云红" },
   { value: "吴梦婷", label: "吴梦婷" },
   { value: "陈宇佳", label: "陈宇佳" },
+  { value: "杨澜浩", label: "杨澜浩" },
 ];
 
 const STATUS_COLOR: Record<string, string> = {
