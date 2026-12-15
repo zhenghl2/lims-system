@@ -166,12 +166,12 @@ def build_context(report):
     ctx["All_chrom"] = bio.get("all_chrom", "")
     ctx["Gender"] = bio.get("sex", "")
 
-    # Fetal fraction: stored as percentage, convert to fraction for template
+    # 2026-12-15：FF 以百分比显示（13.41%），原来是小数（0.1341；18.31 还会出 0.18309999999999998）
     ff_val = bio.get("ff_percent")
-    if ff_val is not None:
-        ctx["ff"] = float(ff_val) / 100.0
-    else:
-        ctx["ff"] = 0.0
+    try:
+        ctx["ff"] = ("%.2f%%" % float(ff_val)) if ff_val is not None else "0.00%"
+    except (TypeError, ValueError):
+        ctx["ff"] = "0.00%"
 
     # ── Format z-scores ──
     for key in ["Zscore21", "Zscore18", "Zscore13"]:
