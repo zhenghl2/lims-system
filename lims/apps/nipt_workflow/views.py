@@ -152,6 +152,12 @@ def _create_reports_for_bioinformatics(batch, user):
             "generated_at": timezone.now().isoformat(),
             "generated_by": (("%s %s" % (user.first_name, user.last_name)).strip() or user.username) if user else "",
         }
+        # 2026-12-14：新报告默认把「接收编号」填进 发送报告ID（与报告页自动回填同一规则；
+        # 只填空值，之后仍可在报告页内联编辑覆盖）
+        if not (sample.send_report_id or "").strip() and (sample.external_id or "").strip():
+            sample.send_report_id = sample.external_id.strip()
+            sample.save(update_fields=["send_report_id", "updated_at"])
+
         Report.objects.create(
             report_number="RPT-%s-%04d" % (today, seq),
             sample=sample,

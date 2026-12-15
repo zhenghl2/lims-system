@@ -156,14 +156,11 @@ export default function NiptReports() {
       const data = (res.data as any)?.results || res.data || [];
       setReports(data);
 
-      // Auto-fill Brazil send_report_id from external_id on load
-      const brazilEmpty = data.filter((r: any) =>
-        (r.sample_source === "巴西万基" || r.sample_source === "巴西") &&
-        !r.send_report_id &&
-        r.external_id
-      );
-      if (brazilEmpty.length > 0) {
-        const updates = brazilEmpty.map((r: any) => ({
+      // 2026-12-14：所有来源的空 send_report_id 统一用接收编号(external_id)补齐（原只限巴西）
+      // 只补空值，已有值不动；填完仍可在表格里内联编辑覆盖。
+      const sridEmpty = data.filter((r: any) => !r.send_report_id && r.external_id);
+      if (sridEmpty.length > 0) {
+        const updates = sridEmpty.map((r: any) => ({
           sample_id: r.sample,
           send_report_id: r.external_id,
         }));
