@@ -132,6 +132,7 @@ export default function NiptReports() {
   const [batchFillSuffix, setBatchFillSuffix] = useState("");
   // Inline edit state
   const [editingCell, setEditingCell] = useState<string>("");
+  const [editingFacility, setEditingFacility] = useState<string>("");
 
   // ── 2026-12-10：按生信批次展示 + 批次复核/验证 ──
   const [batches, setBatches] = useState<any[]>([]);
@@ -272,6 +273,18 @@ export default function NiptReports() {
         updates: [{ sample_id: sampleId, send_report_id: trimmed }]
       });
       setReports(prev => prev.map(r => r.id === reportId ? { ...r, send_report_id: trimmed } : r));
+    } catch (e: any) {
+      message.error(e?.response?.data?.error || "Update failed");
+    }
+  };
+
+  // 2026-12-15：医院/诊所 内联编辑 → PATCH 样本 ordering_facility
+  const handleSaveFacility = async (reportId: string, sampleId: string, value: string) => {
+    setEditingFacility("");
+    const trimmed = value.trim();
+    try {
+      await api.patch(`/samples/${sampleId}/`, { ordering_facility: trimmed });
+      setReports(prev => prev.map(r => r.id === reportId ? { ...r, ordering_facility: trimmed } : r));
     } catch (e: any) {
       message.error(e?.response?.data?.error || "Update failed");
     }
@@ -507,7 +520,32 @@ export default function NiptReports() {
     { title: t("nipt.samples.patientId"), dataIndex: "id_card", width: 130, ellipsis: true, render: (v: any) => v || "—" },
     { title: t("nipt.samples.dob"), dataIndex: "patient_dob", width: 85, render: (v: any) => v || "—" },
     { title: t("nipt.samples.lastMenstrualPeriod"), dataIndex: "last_menstrual_period", width: 90, render: (v: any) => v || "—" },
-    { title: t("nipt.samples.hospital"), dataIndex: "ordering_facility", width: 130, ellipsis: true, render: (v: any) => v || "—" },
+    {
+      title: t("nipt.samples.hospital"), dataIndex: "ordering_facility", width: 150, ellipsis: true,
+      render: (v: any, r: any) => {
+        if (editingFacility === r.id) {
+          return (
+            <Input
+              size="small"
+              autoFocus
+              defaultValue={v || ""}
+              onPressEnter={(e: any) => handleSaveFacility(r.id, r.sample, e.target.value)}
+              onBlur={(e: any) => handleSaveFacility(r.id, r.sample, e.target.value)}
+              style={{ width: 130 }}
+              onKeyDown={(e: any) => { if (e.key === "Escape") setEditingFacility(""); }}
+            />
+          );
+        }
+        return (
+          <Tooltip title={v || ""} placement="topLeft">
+            <span onClick={() => setEditingFacility(r.id)} style={{ cursor: "pointer", whiteSpace: "nowrap" }}>
+              {v || <Text type="secondary">—</Text>}
+              <EditOutlined style={{ marginLeft: 4, fontSize: 10, color: "#999" }} />
+            </span>
+          </Tooltip>
+        );
+      }
+    },
     { title: t("nipt.samples.gestWeeks"), dataIndex: "gestational_weeks", width: 75, align: "center" as const, render: (v: any) => v != null ? `${v}w` : "—" },
     { title: t("nipt.samples.reportCode"), dataIndex: "report_code", width: 100, ellipsis: true, render: (v: any) => v || "—" },
     { title: t("nipt.samples.age"), dataIndex: "age", width: 50, align: "center" as const, render: (v: any) => v != null ? String(v) : "—" },
