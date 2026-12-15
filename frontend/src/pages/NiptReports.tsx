@@ -474,7 +474,10 @@ export default function NiptReports() {
     { title: t("nipt.samples.name"), dataIndex: "patient_name", width: 110, ellipsis: true },
     { title: t("nipt.samples.sampleSource"),dataIndex: "sample_source", width: 110, ellipsis: true, render: (v: any) => v || "—" },
     { title: t("nipt.samples.testOption"), dataIndex: "test_option", width: 85, render: (v: any) => { if (!v) return "—"; const colors: Record<string, string> = { "basic": "blue", "plus": "purple", "basic_all": "green" }; const key = (v || "").toLowerCase().replace(/ /g, "_"); return <Tag color={colors[key] || "default"} style={{ fontSize: 10 }}>{v}</Tag>; } },
-    { title: t("nipt.reports.accessioningId"), dataIndex: "external_id", width: 100, ellipsis: true, render: (v: any) => v || "—" },
+    { title: t("nipt.reports.accessioningId"), dataIndex: "external_id", width: 150, ellipsis: true,
+      render: (v: any) => v
+        ? <Tooltip title={v} placement="topLeft"><span style={{ cursor: "default" }}>{v}</span></Tooltip>
+        : "—" },
     // ── send_report_id: inline editable, right after accessioningId ──
     {
       title: t("nipt.samples.sendReportId"), dataIndex: "send_report_id", width: 200,
