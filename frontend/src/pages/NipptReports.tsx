@@ -326,8 +326,8 @@ export default function NipptReports() {
     return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
   };
 
-  // 未达标：结果未填 或 QC 有异常标记
-  const notQualified = (p: any) => !p.result || (p.qc_flag || "") !== "";
+  // 未达标：结果未填 或 QC 有异常标记（2026-12-15：「亲缘临界不出」= 达标免报告，不算未达标）
+  const notQualified = (p: any) => !p.result || ((p.qc_flag || "") !== "" && p.qc_flag !== "INCONCLUSIVE_NO_REPORT");
 
   /** 打开「生成报告」：默认全选本批次所有可出报告的配对 */
   /** 2026-11-03：报告日期未填 → 拦住生成，列出缺日期的 PT（用户确认：整批拦住） */

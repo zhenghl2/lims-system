@@ -1190,6 +1190,14 @@ class NipptBioinfoPair(models.Model):
         FEMALE_CONTAM = "FEMALE_CONTAM", "女性污染"
         FETAL_LOW_CONC = "FETAL_LOW_CONC", "胎儿浓度低"
         OTHER = "OTHER", "其他异常"
+        # 2026-12-15 新增 4 项（生信 QC 列）：
+        #   男女都层数低/男女都被污染 → 双侧都判失败（样本模块 重做/重采）
+        #   亲缘临界更换疑父 → 疑父侧失败、母亲留生信等待
+        #   亲缘临界不出 → 双侧进报告 + 自动「不出报告」(report_exempt)
+        BOTH_LOW_LAYERS = "BOTH_LOW_LAYERS", "男女都层数低"
+        BOTH_CONTAM = "BOTH_CONTAM", "男女都被污染"
+        INCONCLUSIVE_CHANGE_FATHER = "INCONCLUSIVE_CHANGE_FATHER", "亲缘临界更换疑父"
+        INCONCLUSIVE_NO_REPORT = "INCONCLUSIVE_NO_REPORT", "亲缘临界不出"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     batch = models.ForeignKey(
@@ -1236,6 +1244,19 @@ class NipptBioinfoPair(models.Model):
     def has_report(self):
         """是否有报告（2026-10-13 用户口径：任一格式即算「已上传」）。"""
         return bool(self.report_file or self.report_file_pdf)
+
+    # 2026-12-15：生信 QC「亲缘临界不出」→ 自动不出报告（仍算达标，只是免报告）
+    QC_NO_REPORT_FLAG = "INCONCLUSIVE_NO_REPORT"
+
+    def is_reportable(self):
+        """达标（可出报告 / 可「不出报告」）= 有结果 且 (QC 为空 或 QC=亲缘临界不出)。
+
+        2026-12-15：原口径是 `result and not qc_flag`；加「亲缘临界不出」后，该配对双侧
+        样本仍要进报告阶段并随报告批次完成（自动 report_exempt），所以判定统一走这里 ——
+        views._reportable_pairs 与 serializers 的 6 处统计/进度共用，避免口径漂移。
+        """
+        qc = (self.qc_flag or "").strip()
+        return bool((self.result or "").strip()) and (not qc or qc == "INCONCLUSIVE_NO_REPORT")
     # 报告附表：生信产出的位点表(.last)，报告正文的「附表一」大表来自它
     appendix_file = models.FileField(upload_to="nippt_appendix/%Y%m/", null=True, blank=True,
                                      verbose_name="位点附表(.last)")
@@ -1256,7 +1277,7 @@ class NipptBioinfoPair(models.Model):
     report_exempt_at = models.DateTimeField(null=True, blank=True)
 
     # QC Flag (optional)
-    qc_flag = models.CharField(max_length=20, blank=True, default="", choices=QCFlag.choices, db_index=True)
+    qc_flag = models.CharField(max_length=40, blank=True, default="", choices=QCFlag.choices, db_index=True)  # 2026-12-15：20→40（INCONCLUSIVE_CHANGE_FATHER 26 字符）
 
     # Analysis Metrics
     mother_layers = models.FloatField(null=True, blank=True, help_text="母本层数")

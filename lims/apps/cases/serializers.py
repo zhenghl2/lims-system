@@ -2908,7 +2908,7 @@ class NipptBioinfoBatchListSerializer(serializers.ModelSerializer):
         if obj.report_status == "COMPLETED":
             return "COMPLETED"
         pairs = list(obj.pairs.all()) if hasattr(obj, "pairs") else []
-        todo = [p for p in pairs if (p.result or "").strip() and not (p.qc_flag or "").strip()]
+        todo = [p for p in pairs if p.is_reportable()]      # 2026-12-15：含「亲缘临界不出」（达标免报告）
         done = [p for p in todo if p.has_report()]
         return "TO_REVIEW" if len(done) == len(todo) else "PENDING"
 
@@ -2922,14 +2922,14 @@ class NipptBioinfoBatchListSerializer(serializers.ModelSerializer):
         """达标（可出报告）= 有结果 且 QC 为 normal"""
         if not hasattr(obj, "pairs"):
             return 0
-        return sum(1 for p in obj.pairs.all() if (p.result or "").strip() and not (p.qc_flag or "").strip())
+        return sum(1 for p in obj.pairs.all() if p.is_reportable())
 
     def get_report_uploaded_count(self, obj):
         """达标且已上传报告的配对数"""
         if not hasattr(obj, "pairs"):
             return 0
         return sum(1 for p in obj.pairs.all()
-                   if (p.result or "").strip() and not (p.qc_flag or "").strip() and p.has_report())
+                   if p.is_reportable() and p.has_report())
 
     def get_reported_pair_count(self, obj):
         if not hasattr(obj, 'pairs'):
@@ -2996,7 +2996,7 @@ class NipptBioinfoBatchDetailSerializer(serializers.ModelSerializer):
         if obj.report_status == "COMPLETED":
             return "COMPLETED"
         pairs = list(obj.pairs.all()) if hasattr(obj, "pairs") else []
-        todo = [p for p in pairs if (p.result or "").strip() and not (p.qc_flag or "").strip()]
+        todo = [p for p in pairs if p.is_reportable()]      # 2026-12-15：含「亲缘临界不出」（达标免报告）
         done = [p for p in todo if p.has_report()]
         return "TO_REVIEW" if len(done) == len(todo) else "PENDING"
 
@@ -3009,13 +3009,13 @@ class NipptBioinfoBatchDetailSerializer(serializers.ModelSerializer):
     def get_reportable_pair_count(self, obj):
         if not hasattr(obj, "pairs"):
             return 0
-        return sum(1 for p in obj.pairs.all() if (p.result or "").strip() and not (p.qc_flag or "").strip())
+        return sum(1 for p in obj.pairs.all() if p.is_reportable())
 
     def get_report_uploaded_count(self, obj):
         if not hasattr(obj, "pairs"):
             return 0
         return sum(1 for p in obj.pairs.all()
-                   if (p.result or "").strip() and not (p.qc_flag or "").strip() and p.has_report())
+                   if p.is_reportable() and p.has_report())
 
     def get_unpaired_mothers(self, obj):
         if not hasattr(obj, 'pairs'):

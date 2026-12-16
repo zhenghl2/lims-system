@@ -100,7 +100,9 @@ interface SampleItem {
   qc_flag?: string; qc_note?: string;
 }
 
-const QC_FLAG_OPTIONS = [
+type QcOpt = { label: string; value: string; tip?: string };
+/** 配对行 QC 选项（2026-12-15：+4 个新选项，短文案 + hover 说明） */
+const QC_FLAG_OPTIONS: QcOpt[] = [
   { label: "", value: "" },
   { label: "男性层数低", value: "MALE_LOW_LAYERS" },
   { label: "女性层数低", value: "FEMALE_LOW_LAYERS" },
@@ -108,7 +110,18 @@ const QC_FLAG_OPTIONS = [
   { label: "女性污染", value: "FEMALE_CONTAM" },
   { label: "胎儿浓度低", value: "FETAL_LOW_CONC" },
   { label: "其他异常", value: "OTHER" },
+  { label: "男女都层数低", value: "BOTH_LOW_LAYERS", tip: "男女都需要重做" },
+  { label: "男女都被污染", value: "BOTH_CONTAM", tip: "男女都需要重采" },
+  { label: "亲缘临界更换疑父", value: "INCONCLUSIVE_CHANGE_FATHER",
+    tip: "亲缘临界：更换疑父（疑父侧失败、母亲等待；后续补样新疑父 + 补做配对）" },
+  { label: "亲缘临界不出", value: "INCONCLUSIVE_NO_REPORT",
+    tip: "亲缘临界：不出报告（自动按「不出报告」处理，样本照常完成）" },
 ];
+/** 未配对样本 QC 选项：只有前 7 项（单个人不适用「男女都…/亲缘临界…」，2026-12-15） */
+const SAMPLE_QC_FLAG_OPTIONS: QcOpt[] = QC_FLAG_OPTIONS.slice(0, 7);
+const QC_FLAG_TIP: Record<string, string> = Object.fromEntries(
+  QC_FLAG_OPTIONS.filter((o) => o.tip).map((o) => [o.value, o.tip as string]),
+);
 
 export default function NipptBioinformatics() {
   const [batches, setBatches] = useState<BatchItem[]>([]);
@@ -590,15 +603,20 @@ const [reviewers, setReviewers] = useState<Record<string,string>>({});
       render: (v: string, r: PairItem) => <Input size="small"
         value={editingPairs[r.id]?.note !== undefined ? editingPairs[r.id].note : v || ""}
         onChange={(e) => handlePairEdit(r.id, "note", e.target.value)} placeholder="Note" /> },
-    { title: "QC", dataIndex: "qc_flag", key: "qc", width: 120,
+    { title: "QC", dataIndex: "qc_flag", key: "qc", width: 150,
       render: (v: string, r: PairItem) => {
         // 显示值优先本地编辑态，否则回退服务器值（此前只读 v，选完会弹回原值）
         const val = editingPairs[r.id]?.qc_flag !== undefined ? editingPairs[r.id].qc_flag : (v || "");
-        return (
-          <Select size="small" style={{width:110}} value={val || undefined} allowClear placeholder="Normal"
+        const sel = (
+          <Select size="small" style={{width:138}} value={val || undefined} allowClear placeholder="Normal"
             onChange={(val) => handlePairEdit(r.id, "qc_flag", val || "")}
-            options={QC_FLAG_OPTIONS.map(o => ({ label: o.label || "Normal", value: o.value }))} />
+            options={QC_FLAG_OPTIONS.map(o => ({
+              label: o.tip ? <span title={o.tip}>{o.label || "Normal"}</span> : (o.label || "Normal"),
+              value: o.value,
+            }))} />
         );
+        // hover 提示（新选项说明：需重做 / 需重采 / 更换疑父 / 不出报告）
+        return QC_FLAG_TIP[val] ? <Tooltip title={QC_FLAG_TIP[val]}>{sel}</Tooltip> : sel;
       }},
   ];
 
@@ -652,7 +670,7 @@ const [reviewers, setReviewers] = useState<Record<string,string>>({});
       const val = sampQcVal(sid, "qc_flag", srv);
       return <Select size="small" style={{width:110}} value={val || undefined} allowClear placeholder="Normal"
         onChange={(v) => handleSampleQcSave(sid, "qc_flag", v || "")}
-        options={QC_FLAG_OPTIONS.map(o => ({ label: o.label || "Normal", value: o.value }))} />;
+        options={SAMPLE_QC_FLAG_OPTIONS.map(o => ({ label: o.label || "Normal", value: o.value }))} />;
     }},
     { title: "", key: "ua", width: 260,
       render: (_: any, r: any) => {

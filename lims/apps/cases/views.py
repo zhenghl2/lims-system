@@ -5074,6 +5074,54 @@ def nippt_metric_is_finite(v):
 # cpi 不再由文件/页面提供，一律由 result 自动派生：支持=10000 / 不支持=0.0001 / 临界与无结果=空
 NIPPT_CPI_BY_RESULT = {"INCLUSION": 10000.0, "EXCLUSION": 0.0001, "INCONCLUSIVE": None, "": None}
 
+# ── 2026-12-15：生信 QC 新增 4 选项 —— 判定口径集中在这里（complete / 完成后修改共用）──
+#   男女都层数低(BOTH_LOW_LAYERS) / 男女都被污染(BOTH_CONTAM) → 双侧都判失败（样本模块给重做/重采）
+#   亲缘临界更换疑父(INCONCLUSIVE_CHANGE_FATHER) → 疑父侧失败、母亲留生信等待
+#   亲缘临界不出(INCONCLUSIVE_NO_REPORT) → 双侧照常进报告 + 自动「不出报告」(report_exempt)
+NIPPT_QC_FATHER_FAIL = {"MALE_LOW_LAYERS", "MALE_CONTAM", "INCONCLUSIVE_CHANGE_FATHER"}
+NIPPT_QC_MOTHER_FAIL = {"FEMALE_LOW_LAYERS", "FEMALE_CONTAM", "FETAL_LOW_CONC"}
+NIPPT_QC_BOTH_FAIL = {"BOTH_LOW_LAYERS", "BOTH_CONTAM"}
+NIPPT_QC_NO_REPORT = "INCONCLUSIVE_NO_REPORT"
+NIPPT_QC_NO_REPORT_REASON = "亲缘临界不出"
+
+
+def apply_pair_report_exempt(pair, exempt, reason, user, request=None, batch_number=""):
+    """给一个配对写「不出报告」标记并留痕（pair + 两侧 CaseSample + 报告历史 + WorkflowLog + 审计）。
+
+    2026-12-15：从 NipptBioinfoViewSet._do_report_exempt 抽出 —— 报告模块人工「不出报告」与
+    生信 QC「亲缘临界不出」自动免报告共用这一套；完成后修改 QC 撤销自动豁免也复用它。
+    """
+    now = timezone.now()
+    label = "不出报告" if exempt else "撤销不出报告"
+    pair.report_exempt = exempt
+    pair.report_exempt_reason = reason if exempt else ""
+    pair.report_exempt_by = user if exempt else None
+    pair.report_exempt_at = now if exempt else None
+    hist = list(pair.report_history or [])
+    hist.append({"action": "exempt" if exempt else "unexempt", "reason": reason,
+                 "by": getattr(user, "username", ""), "at": now.isoformat()})
+    pair.report_history = hist
+    pair.save(update_fields=["report_exempt", "report_exempt_reason", "report_exempt_by",
+                             "report_exempt_at", "report_history", "updated_at"])
+    cs_ids = set(str(x) for x in (pair.mother_sample.case_sample_ids or [])) | \
+             set(str(x) for x in (pair.father_sample.case_sample_ids or []))
+    for cs in CaseSample.objects.filter(id__in=cs_ids, case=pair.case):
+        cs.report_exempt = exempt
+        cs.report_exempt_reason = reason if exempt else ""
+        cs.save(update_fields=["report_exempt", "report_exempt_reason", "updated_at"])
+        WorkflowLog.objects.create(
+            case_sample=cs, stage="REPORT",
+            action="NO_REPORT" if exempt else "RESTORE_REPORT",
+            batch_number=batch_number, operator=user,
+            note=(f"{label}：{reason}" + (f"（{pair.father_label}）" if pair.father_label else "")),
+        )
+        log_audit(request, "NO_REPORT" if exempt else "RESTORE_REPORT", cs,
+                  changes={"report_exempt": {"old": (not exempt), "new": exempt},
+                           "reason": {"old": "", "new": reason},
+                           "pair": {"old": "", "new": str(pair.id)}},
+                  entity_type="case_sample",
+                  entity_repr=f"{pair.case.case_number}/{cs.test_sample_id or ''}")
+
 
 class NipptBioinfoViewSet(NipptBatchDeleteMixin, viewsets.ModelViewSet):
     nippt_stage = "BIOINFO"
@@ -5278,8 +5326,6 @@ class NipptBioinfoViewSet(NipptBatchDeleteMixin, viewsets.ModelViewSet):
             #   不合格 → 按 QC 判侧：男性* → 疑父失败、母亲回生信等待；女性*/胎儿* → 反之；无 QC → 双方失败
             #   反向也生效：原本在报告阶段的配对改成不合格 → 退回 BIOINFO_FAILED
             from .models import WorkflowLog, sync_case_status_for_samples
-            MALE_FLAGS = {"MALE_LOW_LAYERS", "MALE_CONTAM"}
-            FEMALE_FLAGS = {"FEMALE_LOW_LAYERS", "FEMALE_CONTAM", "FETAL_LOW_CONC"}
             passed_ids, failed_ids, held_ids = [], [], []
             audit_items = []
             for pair, diff in post_changes:
@@ -5292,16 +5338,30 @@ class NipptBioinfoViewSet(NipptBatchDeleteMixin, viewsets.ModelViewSet):
                 f_ids = [str(x) for x in (f_smp.case_sample_ids or [])]
                 qc = (pair.qc_flag or "").strip()
                 ok = bool((pair.result or "").strip()) and not qc
-                if ok:
+                no_report = qc == NIPPT_QC_NO_REPORT
+                auto_exempt = (pair.report_exempt_reason or "") == NIPPT_QC_NO_REPORT_REASON
+                if ok or no_report:
                     passed_ids += m_ids + f_ids
                     NipptBioinfoSample.objects.filter(
                         id__in=[m_smp.id, f_smp.id]).update(qc_status="PASS")
                     new_stage = "REPORT_DRAFT"
+                    # 「亲缘临界不出」↔ 自动「不出报告」 双向联动
+                    if no_report and not pair.report_exempt:
+                        apply_pair_report_exempt(pair, True, NIPPT_QC_NO_REPORT_REASON, request.user,
+                                                 request=request, batch_number=batch.batch_number)
+                    elif ok and auto_exempt:
+                        apply_pair_report_exempt(pair, False, "生信 QC 改为正常，自动撤销「不出报告」",
+                                                 request.user, request=request, batch_number=batch.batch_number)
                 else:
-                    if qc in MALE_FLAGS:
+                    if auto_exempt:
+                        apply_pair_report_exempt(pair, False, f"生信 QC 改为 {qc}，自动撤销「不出报告」",
+                                                 request.user, request=request, batch_number=batch.batch_number)
+                    if qc in NIPPT_QC_FATHER_FAIL:
                         fail_ids, hold_ids = f_ids, m_ids
-                    elif qc in FEMALE_FLAGS:
+                    elif qc in NIPPT_QC_MOTHER_FAIL:
                         fail_ids, hold_ids = m_ids, f_ids
+                    elif qc in NIPPT_QC_BOTH_FAIL:
+                        fail_ids, hold_ids = m_ids + f_ids, []
                     else:
                         fail_ids, hold_ids = m_ids + f_ids, []
                     failed_ids += fail_ids
@@ -5376,26 +5436,34 @@ class NipptBioinfoViewSet(NipptBatchDeleteMixin, viewsets.ModelViewSet):
         if batch.status == "COMPLETED":
             return Response({"error": "Already completed"}, status=400)
 
-        MALE_FLAGS = {"MALE_LOW_LAYERS", "MALE_CONTAM"}
-        FEMALE_FLAGS = {"FEMALE_LOW_LAYERS", "FEMALE_CONTAM", "FETAL_LOW_CONC"}
         passed_ids, failed_ids, held_ids = [], [], []
         bad_pairs = []
         ok_count = 0
+        exempt_count = 0
+        no_report_pairs = []
         for pair in batch.pairs.select_related("mother_sample", "father_sample", "case"):
             m_smp, f_smp = pair.mother_sample, pair.father_sample
             qc = (pair.qc_flag or "").strip()
             m_ids = [str(x) for x in (m_smp.case_sample_ids or [])]
             f_ids = [str(x) for x in (f_smp.case_sample_ids or [])]
             ok = bool((pair.result or "").strip()) and not qc
-            if ok:
-                ok_count += 1
+            no_report = qc == NIPPT_QC_NO_REPORT
+            if ok or no_report:
+                # 「亲缘临界不出」= 达标但自动免报告：双侧照常进报告阶段、随报告批次完成
+                if no_report:
+                    exempt_count += 1
+                    no_report_pairs.append(pair)
+                else:
+                    ok_count += 1
                 passed_ids += m_ids + f_ids
                 NipptBioinfoSample.objects.filter(id__in=[m_smp.id, f_smp.id]).update(qc_status="PASS")
                 continue
-            if qc in MALE_FLAGS:
+            if qc in NIPPT_QC_FATHER_FAIL:
                 fail_ids, hold_ids, side = f_ids, m_ids, "疑父"
-            elif qc in FEMALE_FLAGS:
+            elif qc in NIPPT_QC_MOTHER_FAIL:
                 fail_ids, hold_ids, side = m_ids, f_ids, "母亲"
+            elif qc in NIPPT_QC_BOTH_FAIL:
+                fail_ids, hold_ids, side = m_ids + f_ids, [], "双方"
             else:
                 fail_ids, hold_ids, side = m_ids + f_ids, [], "双方"
             failed_ids += fail_ids
@@ -5411,6 +5479,10 @@ class NipptBioinfoViewSet(NipptBatchDeleteMixin, viewsets.ModelViewSet):
         with transaction.atomic():
             batch.status = "COMPLETED"
             batch.save(update_fields=["status", "updated_at"])
+            # 2026-12-15：「亲缘临界不出」→ 自动「不出报告」（pair + 样本徽标 + 日志/审计）
+            for _p in no_report_pairs:
+                apply_pair_report_exempt(_p, True, NIPPT_QC_NO_REPORT_REASON, request.user,
+                                         request=request, batch_number=batch.batch_number)
             if passed_ids:
                 update_wf(passed_ids, "REPORT_DRAFT", "COMPLETE", batch.batch_number, request.user)
             if failed_ids:
@@ -5425,11 +5497,14 @@ class NipptBioinfoViewSet(NipptBatchDeleteMixin, viewsets.ModelViewSet):
                 sync_case_status_for_samples(all_ids)
 
         msg = f"完成：{ok_count} 个 pair 进入报告"
+        if exempt_count:
+            msg += f"；{exempt_count} 个亲缘临界不出（不出报告）"
         if bad_pairs:
             msg += f"；{len(bad_pairs)} 个未进报告（需重做/重采）"
         return Response({
             "message": msg,
             "ok_pairs": ok_count,
+            "exempt_pairs": exempt_count,
             "bad_pair_count": len(bad_pairs),
             "bad_pairs": bad_pairs[:50],
             "failed_samples": len(failed_ids),
@@ -6088,7 +6163,7 @@ class NipptBioinfoViewSet(NipptBatchDeleteMixin, viewsets.ModelViewSet):
         from .models import NipptBioinfoPair as _P
         return [p for p in _P.objects.filter(batch_id=batch.id)
                 .select_related("case", "mother_sample", "father_sample")
-                if (p.result or "").strip() and not (p.qc_flag or "").strip()]
+                if p.is_reportable()]      # 2026-12-15：含「亲缘临界不出」（达标免报告）
 
     def _need_report_pairs(self, batch):
         """需要报告的配对 = 达标 且 未被人工标记「不出报告」（2026-11-30）。
@@ -6343,39 +6418,12 @@ class NipptBioinfoViewSet(NipptBatchDeleteMixin, viewsets.ModelViewSet):
         if bad:
             return Response({"error": "；".join(bad[:6]) + ("…" if len(bad) > 6 else "")}, status=400)
 
-        now = timezone.now()
         label = "不出报告" if exempt else "撤销不出报告"
         with _tx.atomic():
             for p in pairs:
-                p.report_exempt = exempt
-                p.report_exempt_reason = reason if exempt else ""
-                p.report_exempt_by = request.user if exempt else None
-                p.report_exempt_at = now if exempt else None
-                hist = list(p.report_history or [])
-                hist.append({"action": "exempt" if exempt else "unexempt", "reason": reason,
-                             "by": getattr(request.user, "username", ""), "at": now.isoformat()})
-                p.report_history = hist
-                p.save(update_fields=["report_exempt", "report_exempt_reason", "report_exempt_by",
-                                      "report_exempt_at", "report_history", "updated_at"])
-
-                cs_ids = set(str(x) for x in (p.mother_sample.case_sample_ids or [])) | \
-                         set(str(x) for x in (p.father_sample.case_sample_ids or []))
-                for cs in CaseSample.objects.filter(id__in=cs_ids, case=p.case):
-                    cs.report_exempt = exempt
-                    cs.report_exempt_reason = reason if exempt else ""
-                    cs.save(update_fields=["report_exempt", "report_exempt_reason", "updated_at"])
-                    WorkflowLog.objects.create(
-                        case_sample=cs, stage="REPORT",
-                        action="NO_REPORT" if exempt else "RESTORE_REPORT",
-                        batch_number=batch.batch_number, operator=request.user,
-                        note=(f"{label}：{reason}" + (f"（{p.father_label}）" if p.father_label else "")),
-                    )
-                    log_audit(request, "NO_REPORT" if exempt else "RESTORE_REPORT", cs,
-                              changes={"report_exempt": {"old": (not exempt), "new": exempt},
-                                       "reason": {"old": "", "new": reason},
-                                       "pair": {"old": "", "new": str(p.id)}},
-                              entity_type="case_sample",
-                              entity_repr=f"{p.case.case_number}/{cs.test_sample_id or ''}")
+                # 2026-12-15：写入逻辑抽到 apply_pair_report_exempt()（生信「亲缘临界不出」自动免报告复用）
+                apply_pair_report_exempt(p, exempt, reason, request.user,
+                                         request=request, batch_number=batch.batch_number)
             self._recompute_report_status(batch)
 
         return Response({
