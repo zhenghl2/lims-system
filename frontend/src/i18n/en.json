@@ -1255,6 +1255,7 @@
     },
     "bioinformatics": {
       "title": "Bioinformatics Analysis",
+      "note": "Note",
       "importExcel": "Import Excel",
       "saveResults": "Save Bioinformatics Results",
       "saved": "Bioinformatics results saved",

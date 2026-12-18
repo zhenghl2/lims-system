@@ -54,6 +54,7 @@ interface BioData {
   plus_highrisk_items?: string;
   ff_percent?: number;
   sex?: string;
+  note?: string;  // 2026-12-18：备注（分析人员自由记录，默认空）
 }
 
 interface Props {
@@ -559,6 +560,18 @@ export default function NiptBioinformaticsTab({ batch, samples, onRefresh, apiBa
           type="select"
           options={qcOptions}
           placeholder="QC"
+        />
+      ),
+    },
+    {
+      // 2026-12-18：QC 列后的「备注」列 —— 分析人员自由记录，默认空
+      title: t("nipt.bioinformatics.note"), key: "note", width: 180,
+      render: (_: any, record: RunSample) => (
+        <EditableCell
+          value={bioData[record.id]?.note}
+          onChange={v => updateCell(record.id, "note", v)}
+          type="text"
+          placeholder={t("nipt.bioinformatics.note")}
         />
       ),
     },

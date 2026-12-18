@@ -1257,6 +1257,7 @@
     },
     "bioinformatics": {
       "title": "生物信息分析",
+      "note": "备注",
       "importExcel": "导入 Excel",
       "saveResults": "保存生信结果",
       "saved": "生信分析结果已保存",

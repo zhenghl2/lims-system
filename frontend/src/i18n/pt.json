@@ -1255,6 +1255,7 @@
     },
     "bioinformatics": {
       "title": "Análise Bioinformática",
+      "note": "Observação",
       "importExcel": "Importar Excel",
       "saveResults": "Salvar Resultados Bioinformáticos",
       "saved": "Resultados bioinformáticos salvos",
