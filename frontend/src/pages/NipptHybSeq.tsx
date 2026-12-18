@@ -134,7 +134,8 @@ export default function NipptHybSeq() {
   const [hybKit, setHybKit] = useState("");
   const [quantKitH, setQuantKitH] = useState("");
   const [rgLots, setRgLots] = useState<Record<string, { lot: string; expiry: string }>>({});
-  const rgMemRef = useRef<any>({});
+  const rgMemRef = useRef<any>({});              // 2026-12-18：试剂记忆 {probe:{lot,expiry},...,hyb:{kit:{...}},seq:{kit:{...}}}
+  const rgMemPromiseRef = useRef<Promise<any>|null>(null);
   const [stepConfirmations, setStepConfirmations] = useState<Record<string,boolean>>({});
   const [mixRows, setMixRows] = useState<MixRow[]>([]);
   const [finalConc, setFinalConc] = useState(0.783);
@@ -183,15 +184,24 @@ const [reviewers, setReviewers] = useState<Record<string,string[]>>({});
     return rows;
   };
 
-  // 2026-11-09：拉「上一批填过的试剂」（全库最近一次，不看地区）
-  useEffect(() => {
-    (async () => {
-      try {
-        const r = await (casesApi as any).hybSeqReagentDefaults?.();
-        rgMemRef.current = (r && r.data) || {};
-      } catch { /* 读不到就不带值 */ }
-    })();
+  // 2026-12-18：试剂记忆（按 类别+试剂盒 的 批号/有效期）—— 进页面 / 保存后 / 新建批次后都要刷新
+  const loadReagentMem = useCallback(async () => {
+    try {
+      const r = await (casesApi as any).hybSeqReagentDefaults?.();
+      rgMemRef.current = (r && r.data && r.data.slots) || {};
+    } catch { /* 读不到就按空处理 */ }
+    return rgMemRef.current;
   }, []);
+  /** fetchDetail 开头 await：杜绝「进页面马上点批次」时记忆还没回来 → 带不出值 */
+  const ensureReagentMem = useCallback(async () => {
+    if (!rgMemPromiseRef.current) rgMemPromiseRef.current = loadReagentMem();
+    return rgMemPromiseRef.current;
+  }, [loadReagentMem]);
+  const refreshReagentMem = useCallback(async () => {
+    rgMemPromiseRef.current = loadReagentMem();
+    return rgMemPromiseRef.current;
+  }, [loadReagentMem]);
+  useEffect(() => { ensureReagentMem(); }, [ensureReagentMem]);
 
   const fetchDetail = async(id:string)=>{
     setBatchLoading(true);
@@ -199,17 +209,27 @@ const [reviewers, setReviewers] = useState<Record<string,string[]>>({});
       const r=await(casesApi as any).getHybSeqBatch(id);
       const d=r.data; setSelectedBatch(d);
       const sd=d.hyb_seq_data||{};
-      setPlatform(sd.platform||""); setReadType(sd.read_type||""); setSeqKit(sd.sequencing_kit||""); setStepConfirmations(sd.step_confirmations||{});
-      // 试剂：本批次已存 > 上一批填过的 > 空
+      setPlatform(sd.platform||""); setReadType(sd.read_type||""); setStepConfirmations(sd.step_confirmations||{});
+      // 2026-12-18：试剂 —— 本批次已存（含建批次种子）只用本批次的值（空也照原样）；
+      //   从未存过试剂（升级前的老草稿）→ 固定类带记忆、杂交/测序先空（选盒后由 onKitChange 带出该盒槽位）
+      await ensureReagentMem();
       { const mem = rgMemRef.current || {};
-        setHybKit(sd.hyb_kit || mem.hyb_kit || "");
-        setQuantKitH(sd.quant_kit || mem.quant_kit || "");
+        const hasSavedReagents = RG_CATS.some(c => (`reagent_${c.key}_lot` in sd));
+        const kitOf = (k: string) => k === "hyb" ? (sd.hyb_kit || "") : k === "seq" ? (sd.sequencing_kit || "") : "";
+        const memSlot = (k: string) => {
+          const kit = kitOf(k);
+          if (k === "hyb" || k === "seq") return kit ? ((mem[k] || {})[kit] || null) : null;
+          return mem[k] || null;
+        };
+        setHybKit(sd.hyb_kit || ""); setSeqKit(sd.sequencing_kit || ""); setQuantKitH(sd.quant_kit || "");
         const lots: any = {};
         RG_CATS.forEach(c => {
-          lots[c.key] = {
-            lot: sd[`reagent_${c.key}_lot`] || mem[`reagent_${c.key}_lot`] || "",
-            expiry: sd[`reagent_${c.key}_expiry`] || mem[`reagent_${c.key}_expiry`] || "",
-          };
+          if (hasSavedReagents) {
+            lots[c.key] = { lot: sd[`reagent_${c.key}_lot`] || "", expiry: sd[`reagent_${c.key}_expiry`] || "" };
+          } else {
+            const slot = memSlot(c.key);
+            lots[c.key] = { lot: slot?.lot || "", expiry: slot?.expiry || "" };
+          }
         });
         setRgLots(lots); }
       // 设备：本批次已存 > 唯一型号默认
@@ -221,6 +241,23 @@ const [reviewers, setReviewers] = useState<Record<string,string[]>>({});
         chip_number:sd.chip_number||"",
       });
     }catch{message.error("加载失败")}finally{setBatchLoading(false)}
+  };
+
+  /** 2026-12-18：换试剂盒 → 带出该盒上次的 批号/有效期（没记录则清空，绝不把旧盒的批号留在新盒上）；
+   *  若换回本批次保存时的那个盒，用本批次自己的值。 */
+  const kitSlotFor = (cat: "hyb" | "seq", kit: string) => {
+    const sd = (selectedBatch as any)?.hyb_seq_data || {};
+    const savedKit = (cat === "hyb" ? sd.hyb_kit : sd.sequencing_kit) || "";
+    if (kit && kit === savedKit && (`reagent_${cat}_lot` in sd)) {
+      return { lot: sd[`reagent_${cat}_lot`] || "", expiry: sd[`reagent_${cat}_expiry`] || "" };
+    }
+    return (kit && (((rgMemRef.current || {})[cat] || {})[kit])) || { lot: "", expiry: "" };
+  };
+  const onKitChange = (cat: "hyb" | "seq", v: any) => {
+    const kit = v || "";
+    if (cat === "hyb") setHybKit(kit); else setSeqKit(kit);
+    const slot = kitSlotFor(cat, kit);
+    setRgLots(p => ({ ...p, [cat]: { lot: slot.lot || "", expiry: slot.expiry || "" } }));
   };
 
   const openNewBatch = async()=>{
@@ -250,7 +287,7 @@ const [reviewers, setReviewers] = useState<Record<string,string[]>>({});
       const r=await(casesApi as any).createHybSeqBatch({mix_ids:mixIds, mix_sources:sources, chip_number:chipNumber});
       if(r.data?.idempotent) message.info(`批次 ${r.data.batch_number} 已存在，未重复创建`);
       else message.success(`批次 ${r.data.batch_number} 已创建`);
-      setModalOpen(false); fetchBatches();
+      setModalOpen(false); refreshReagentMem(); fetchBatches();
     }catch(e:any){message.error(e?.response?.data?.detail||"创建失败")}
     finally{setCreating(false)}
   };
@@ -415,6 +452,7 @@ const [reviewers, setReviewers] = useState<Record<string,string[]>>({});
     try{
       const sd = buildSd();
       await(casesApi as any).saveHybSeq(selectedBatch.id,{hyb_seq_data:sd});
+      await refreshReagentMem();     // 2026-12-18：保存后刷新试剂记忆 → 同一会话新建批次立即用新值
       message.success("保存成功"); fetchDetail(selectedBatch.id); fetchBatches();
     }catch{message.error("保存失败")}finally{setSaving(false)}
   };
@@ -641,7 +679,7 @@ const [reviewers, setReviewers] = useState<Record<string,string[]>>({});
                           {opts.length? (
                             <Select size="small" style={{width:"100%"}} allowClear
                               value={val || undefined}
-                              onChange={(v:any)=>setVal && setVal(v||"")}
+                              onChange={(v:any)=>{ if (cat.key==="hyb"||cat.key==="seq") onKitChange(cat.key, v); else setVal && setVal(v||""); }}
                               placeholder="选择试剂（名称 / 货号）"
                               options={opts.map(o=>({ value:o.value, label:`${o.label}（${o.cat}）` }))} />
                           ) : (
@@ -664,7 +702,7 @@ const [reviewers, setReviewers] = useState<Record<string,string[]>>({});
                 </tbody>
               </table>
               <div style={{marginTop:6,fontSize:11,color:"#999"}}>
-                批号 / 有效期可在同一行填写；新批次打开时自动带出上一批填过的值，可按需修改。
+                批号 / 有效期按试剂记忆（杂交/测序按试剂盒各记一份）；新批次先选试剂盒，再自动带出该盒上次保存的批号 / 有效期；清空后保存，下次新建即为空。
               </div>
             </Card>
 

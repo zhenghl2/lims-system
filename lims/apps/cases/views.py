@@ -14,7 +14,7 @@ from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from rest_framework.exceptions import ValidationError, NotFound
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.filters import OrderingFilter, SearchFilter
-from .models import Case, CaseSample, WorkflowLog, NipptPreProcessingBatch, NipptPreProcessingSample, NipptExtractionBatch, NipptExtractionSample, NipptLibraryBatch, NipptLibrarySample, NipptPoolingBatch, NipptPoolingSample, NipptHybSeqBatch, NipptHybSeqSample, NipptBioinfoBatch, NipptBioinfoSample
+from .models import Case, CaseSample, WorkflowLog, NipptPreProcessingBatch, NipptPreProcessingSample, NipptExtractionBatch, NipptExtractionSample, NipptLibraryBatch, NipptLibrarySample, NipptPoolingBatch, NipptPoolingSample, NipptHybSeqBatch, NipptHybSeqSample, NipptHybSeqReagentMemory, NipptBioinfoBatch, NipptBioinfoSample
 from lims.apps.audit.utils import log_audit
 from .nippt_photos import NipptPhotosMixin, purge_nippt_photos
 
@@ -4856,29 +4856,61 @@ class NipptPoolingViewSet(NipptBatchDeleteMixin, viewsets.ModelViewSet):
     # destroy 由 NipptBatchDeleteMixin 提供（回退阶段）
 
 
+# ── 2026-12-18：杂交及测序「试剂」批号/有效期记忆（按 类别(+试剂盒) 分桶）──
+HYB_FIXED_REAGENT_CATS = ("probe", "blocker", "quant")            # 名称固定 → 单槽
+HYB_KIT_REAGENT_CATS = (("hyb", "hyb_kit"), ("seq", "sequencing_kit"))  # 有试剂盒下拉 → 按盒分桶
+HYB_REAGENT_CATS = ("probe", "blocker", "hyb", "seq", "quant")
+HYB_REAGENT_DATA_KEYS = (["hyb_kit", "sequencing_kit"]
+                         + ["reagent_%s_%s" % (c, f) for c in HYB_REAGENT_CATS for f in ("lot", "expiry")])
+
+
+def _hyb_reagent_slot(sd, cat):
+    sd = sd or {}
+    return {"lot": str(sd.get("reagent_%s_lot" % cat) or "").strip(),
+            "expiry": str(sd.get("reagent_%s_expiry" % cat) or "").strip()}
+
+
+def update_hyb_reagent_memory(sd, user=None):
+    """保存批次且试剂值有变化时：把本次选中的盒子 + 3 个固定类的 批号/有效期 合并进记忆表。
+
+    只覆盖「本次选中的试剂盒」那个桶，其它盒子的历史槽位保留；空串也是一次有效修改（清空生效）。
+    """
+    mem = NipptHybSeqReagentMemory.objects.filter(pk=1).first()
+    if mem is None:
+        mem = NipptHybSeqReagentMemory(pk=1, data={})
+    data = dict(mem.data or {})
+    for c in HYB_FIXED_REAGENT_CATS:
+        data[c] = _hyb_reagent_slot(sd, c)
+    for cat, kit_key in HYB_KIT_REAGENT_CATS:
+        kit = str((sd or {}).get(kit_key) or "").strip()
+        if kit:
+            slot = dict(data.get(cat) or {})
+            slot[kit] = _hyb_reagent_slot(sd, cat)
+            data[cat] = slot
+    mem.data = data
+    mem.updated_by = getattr(user, "username", "") or ""
+    mem.save()
+    return mem
+
+
 class NipptHybSeqViewSet(NipptBatchDeleteMixin, viewsets.ModelViewSet):
     nippt_stage = "HYB_SEQ"
 
     @action(detail=False, methods=["get"], url_path="reagent_defaults")
     def reagent_defaults(self, request):
-        """杂交及测序 试剂：取全库「最近一批填过」的试剂/批号/有效期（不看地区、不分男女）。
+        """杂交及测序 试剂记忆（2026-12-18 重写）：按 类别(+试剂盒) 记的 批号/有效期。
 
-        2026-11-09 用户要求：新批次默认带出上一批的试剂与批号有效期。
-        返回扁平键：hyb_kit / quant_kit / sequencing_kit / reagent_<cat>_lot|expiry
+        不再从历史批次反推 —— 直接读 NipptHybSeqReagentMemory（单行）；
+        写入在 save_processing（试剂值有变化才写）。
+        返回 {"slots": {"probe": {lot,expiry}, "blocker": ..., "quant": ...,
+                        "hyb": {"<kit>": {lot,expiry}}, "seq": {"<kit>": {...}}},
+              "updated_at": ..., "updated_by": ...}
         """
-        from .models import NipptHybSeqBatch
-
-        keys = ["hyb_kit", "quant_kit", "sequencing_kit"]
-        for cat in ("probe", "blocker", "hyb", "seq", "quant"):
-            keys += ["reagent_%s_lot" % cat, "reagent_%s_expiry" % cat]
-        for b in (NipptHybSeqBatch.objects.order_by("-updated_at")
-                  .only("batch_number", "hyb_seq_data", "updated_at")[:300]):
-            sd = b.hyb_seq_data or {}
-            hit = {k: str(sd.get(k) or "").strip() for k in keys if str(sd.get(k) or "").strip()}
-            if hit:
-                hit["batch_number"] = b.batch_number
-                return Response(hit)
-        return Response({})
+        mem = NipptHybSeqReagentMemory.objects.filter(pk=1).first()
+        if mem is None:
+            return Response({"slots": {}, "updated_at": None, "updated_by": ""})
+        return Response({"slots": mem.data or {}, "updated_at": mem.updated_at,
+                         "updated_by": mem.updated_by})
     permission_classes = [permissions.IsAuthenticated]
     filter_backends = [DjangoFilterBackend, OrderingFilter, SearchFilter]
     search_fields = ["batch_number"]
@@ -4957,7 +4989,12 @@ class NipptHybSeqViewSet(NipptBatchDeleteMixin, viewsets.ModelViewSet):
         for k in ("mix_ids", "mix_sources", "pooling_batch_id", "pooling_batch_ids", "chip_number", "chip", "read_type"):
             if k not in sd and k in old:
                 sd[k] = old[k]
+        # 2026-12-18：试剂（批号/有效期）真的变了才更新「试剂记忆」；只改别的字段不动记忆
+        reagents_changed = any(str(old.get(k) or "").strip() != str(sd.get(k) or "").strip()
+                               for k in HYB_REAGENT_DATA_KEYS)
         if sd: batch.hyb_seq_data = sd; batch.save(update_fields=["hyb_seq_data","updated_at"])
+        if sd and reagents_changed:
+            update_hyb_reagent_memory(sd, request.user)
         return Response({"message":"Saved"})
 
     @action(detail=True, methods=["post"])

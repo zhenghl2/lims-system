@@ -2081,7 +2081,7 @@ class NipptPoolingBatchCreateSerializer(serializers.ModelSerializer):
                 sync_case_status_for_samples(case_sample_ids)
         return batch
 
-from .models import NipptHybSeqBatch, NipptHybSeqSample, WorkflowLog
+from .models import NipptHybSeqBatch, NipptHybSeqSample, NipptHybSeqReagentMemory, WorkflowLog
 
 class NipptHybSeqSampleSerializer(serializers.ModelSerializer):
     test_sample_id = serializers.SerializerMethodField()
@@ -2194,14 +2194,26 @@ class NipptHybSeqBatchCreateSerializer(serializers.ModelSerializer):
                     _pb_ids.append(_pid)
             batch = NipptHybSeqBatch.objects.create(batch_number=batch_number, status="DRAFT", created_by=request.user)
             mix_sources = validated_data.pop("mix_sources", [])
-            # 继承最近一个设置过测序平台的批次的测序参数（平台/芯片/ReadType/试剂盒/设备，仅继承非空值）
+            # 继承最近一个设置过测序平台的批次的测序参数（平台/芯片/ReadType/设备，仅继承非空值）
+            # 2026-12-18：不再继承 sequencing_kit —— 测序试剂下拉留空（操作员先选盒，再带出该盒上次的批号/有效期）
             _inherit = {}
             for _pb0 in NipptHybSeqBatch.objects.exclude(id=batch.id).order_by("-created_at")[:50]:
                 _sd0 = _pb0.hyb_seq_data or {}
                 if _sd0.get("platform"):
-                    _inherit = {_k: _sd0[_k] for _k in ("platform","chip","read_type","sequencing_kit","equipment") if _sd0.get(_k)}
+                    _inherit = {_k: _sd0[_k] for _k in ("platform","chip","read_type","equipment") if _sd0.get(_k)}
                     break
-            batch.hyb_seq_data = {"pooling_batch_id": pooling_batch_id, "pooling_batch_ids": _pb_ids, "mix_ids": mix_ids, "mix_sources": mix_sources, "chip_number": chip, **_inherit}
+            # 2026-12-18：试剂键建批次即预置：杂交/测序留空（等操作员选盒）；固定类（探针/封闭/定量）带记忆值
+            _reagent_seed = {"hyb_kit": "", "sequencing_kit": ""}
+            for _c in ("probe", "blocker", "hyb", "seq", "quant"):
+                _reagent_seed["reagent_%s_lot" % _c] = ""
+                _reagent_seed["reagent_%s_expiry" % _c] = ""
+            _rmem = NipptHybSeqReagentMemory.objects.filter(pk=1).first()
+            if _rmem:
+                for _c in ("probe", "blocker", "quant"):
+                    _rslot = (_rmem.data or {}).get(_c) or {}
+                    _reagent_seed["reagent_%s_lot" % _c] = _rslot.get("lot") or ""
+                    _reagent_seed["reagent_%s_expiry" % _c] = _rslot.get("expiry") or ""
+            batch.hyb_seq_data = {"pooling_batch_id": pooling_batch_id, "pooling_batch_ids": _pb_ids, "mix_ids": mix_ids, "mix_sources": mix_sources, "chip_number": chip, **_inherit, **_reagent_seed}
             batch.save(update_fields=["hyb_seq_data"])
             # Create samples only for selected mixes
             # Parse mix_ids: {pooling_batch_id}_{group_index}

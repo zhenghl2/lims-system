@@ -1028,6 +1028,24 @@ class NipptHybSeqBatch(models.Model):
         return f"{prefix}-{seq:03d}"
 
 
+class NipptHybSeqReagentMemory(models.Model):
+    """杂交及测序「试剂」上次保存的批号/有效期记忆（单行 id=1）。
+
+    2026-12-18：按「试剂类别 + 试剂盒」记 批号 + 有效期；保存批次且试剂值有变化时写入，
+    新建批次打开时读取带出（杂交/测序下拉留空，选了盒子才带该盒的槽位）。
+    data 形状：{"probe": {lot, expiry}, "blocker": {...}, "quant": {...},
+               "hyb": {"<hyb_kit>": {lot, expiry}, ...}, "seq": {"<sequencing_kit>": {...}, ...}}
+    """
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1)
+    data = models.JSONField(default=dict, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.CharField(max_length=150, blank=True, default="")
+
+    class Meta:
+        db_table = "nippt_hybseq_reagent_memory"
+
+
 class NipptHybSeqSample(models.Model):
     """杂交及测序批次中的样本条目"""
 
