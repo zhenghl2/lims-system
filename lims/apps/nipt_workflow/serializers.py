@@ -238,9 +238,12 @@ class NiptSequencingSampleSerializer(_StepSampleSerializer):
 
 
 class NiptBioinformaticsSampleSerializer(_StepSampleSerializer):
+    # 2026-12-18：接收编号（样本模块 Sample.external_id）—— 生信表 Test Option 前的「接收编号」列
+    sample_external_id = serializers.CharField(source="sample.external_id", read_only=True, default="")
+
     class Meta:
         model = NiptBioinformaticsSample
-        fields = _BASE_SAMPLE_FIELDS + ["source_sequencing_sample_id"]
+        fields = _BASE_SAMPLE_FIELDS + ["sample_external_id", "source_sequencing_sample_id"]
         read_only_fields = ["created_at"]
 
 

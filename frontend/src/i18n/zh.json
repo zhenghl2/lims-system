@@ -1257,6 +1257,7 @@
     },
     "bioinformatics": {
       "title": "生物信息分析",
+      "accessioningId": "接收编号",
       "note": "备注",
       "importExcel": "导入 Excel",
       "saveResults": "保存生信结果",

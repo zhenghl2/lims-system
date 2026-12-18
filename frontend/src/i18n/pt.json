@@ -1255,6 +1255,7 @@
     },
     "bioinformatics": {
       "title": "Análise Bioinformática",
+      "accessioningId": "ID de Acesso",
       "note": "Observação",
       "importExcel": "Importar Excel",
       "saveResults": "Salvar Resultados Bioinformáticos",

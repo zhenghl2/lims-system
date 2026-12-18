@@ -21,6 +21,7 @@ interface RunSample {
   sample_barcode: string;
   sample_patient_name: string;
   sample_source: string;
+  sample_external_id?: string;   // 2026-12-18：接收编号（样本模块 Sample.external_id）
   sample_test_option: string;
   sample_gestational_weeks: number | null;
   sample_multiple_gestation: boolean;
@@ -516,6 +517,12 @@ export default function NiptBioinformaticsTab({ batch, samples, onRefresh, apiBa
       title: "Sample Source",dataIndex: "sample_source", key: "source",
       width: 90, ellipsis: true,
       render: (v: string) => v || "—",
+    },
+    {
+      // 2026-12-18：接收编号（= 样本模块 external_id）—— 放在 Test Option 前
+      title: t("nipt.bioinformatics.accessioningId"), dataIndex: "sample_external_id", key: "external_id",
+      width: 150, ellipsis: true,
+      render: (v: string) => v ? <Tooltip title={v}><span style={{cursor:"default"}}>{v}</span></Tooltip> : "—",
     },
     {
       title: "Test Option", dataIndex: "sample_test_option", key: "test_option",
