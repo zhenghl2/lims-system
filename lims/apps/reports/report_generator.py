@@ -5,7 +5,7 @@ Called after report review (Reviewed By) step.
 import os
 import re
 import logging
-from datetime import datetime
+from datetime import datetime, date
 from docxtpl import DocxTemplate, RichText
 from django.conf import settings
 
@@ -135,12 +135,12 @@ def build_context(report):
     ctx["DOB"] = sample.patient_dob
     ctx["Last_Menstrual_Period"] = sample.last_menstrual_period
     # 2026-12-15：报告日期优先取 sample.report_date（报告模块/登记表可填）；
-    # 没填 → 原逻辑不变：released_at 或 生成这一刻（巴西格式/回退逻辑保持原样）
+    # 没填 → released_at 或 生成这一刻。
+    # 2026-12-21：巴西（巴西万基/巴西）报告日期统一 dd/mm/yyyy（Data de Liberação do Laudo）
+    _is_br = (sample.sample_source or "").strip() in ("巴西万基", "巴西")
     _rdate = getattr(sample, "report_date", None)
-    if _rdate:
-        _rdate_str = _rdate.strftime("%Y-%m-%d")
-    else:
-        _rdate_str = (report.released_at or datetime.now()).strftime("%Y-%m-%d")
+    _rdate_dt = _rdate or report.released_at or datetime.now()
+    _rdate_str = _rdate_dt.strftime("%d/%m/%Y" if _is_br else "%Y-%m-%d")
     ctx["Report_Date"] = _rdate_str
     ctx["Actua_Report_Date"] = _rdate_str
 
@@ -214,7 +214,16 @@ def build_context(report):
 
     # ── Date formatting ──
     spanish_sources = {"西班牙代理", "澳洲"}
-    if ctx["Sample_source"] in spanish_sources:
+    brazil_sources = {"巴西万基", "巴西"}
+    if ctx["Sample_source"] in brazil_sources:
+        # 2026-12-21：巴西三处日期 dd/mm/yyyy（Data de nascimento / Data da Coleta / Data do recebimento）。
+        # Sample 的 Collection_Date / Acceptance_Date / patient_dob 是 DateField → 拿到的是 date
+        # 对象（不是 datetime），原来 isinstance(t, datetime) 永远判不到 → 报告里一直出 ISO。
+        for f in ("Collection_Date", "Acceptance_Date", "DOB"):
+            t = ctx[f]
+            if isinstance(t, (datetime, date)):
+                ctx[f] = t.strftime("%d/%m/%Y")
+    elif ctx["Sample_source"] in spanish_sources:
         for f in ["Collection_Date", "Acceptance_Date", "DOB"]:
             t = ctx[f]
             if isinstance(t, datetime):
@@ -313,8 +322,8 @@ def generate_report(report, request=None):
     # Brazilian formatting
     if sample_source in ("巴西万基", "巴西"):
         apply_brazil_formatting(ctx)
-        if isinstance(ctx.get("Report_Date"), datetime):
-            ctx["Report_Date"] = ctx["Report_Date"].strftime("%d/%m/%Y")
+        # 2026-12-21：Report_Date 已在 build_context 里按巴西格式(dd/mm/yyyy)出好，这里不再转
+        # （原来的 isinstance(Report_Date, datetime) 分支永远不成立 —— 它是 str）
 
     # Twin: add Y chromosome detection
     if is_twin and test_option == "Basic":
