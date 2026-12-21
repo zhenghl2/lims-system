@@ -78,6 +78,13 @@ def _father_identity(pair):
     → 判成两个疑父 → 报告文件名多出 a/b 后缀（用户报障 PT72770b）。
     现在沿 redo_of / resample_of 向上归一到根样本：同一人的多次检测 → 同一个 root；
     真正的多疑父是不同的人 → 不同 root，判定不变。
+
+    2026-12-21 修：同一疑父「一次收样多种类型」（毛发 / 指甲 / 牙刷…）是几条互不关联的
+    CaseSample（没有 redo_of/resample_of），但**共用同一个 PT 号**（PT73194H ×3）。
+    原来按 root 的 CaseSample id 当身份 → 判成多个疑父 → 报告 样本编号/检案号码
+    多出 a/b 后缀（用户报障 PT73194b）。现在身份 key 改为「根样本去循环后缀后的 PT 号」
+    （PT73194H_R4 → PT73194H）；真多疑父是不同的 PT（PT72572H / PT72572HB）→ 仍判 multi；
+    没 PT 号时才退回 CaseSample 根 id。
     """
     try:
         ids = list(pair.father_sample.case_sample_ids or [])
@@ -86,7 +93,7 @@ def _father_identity(pair):
     if not ids:
         return ("__row__" + str(pair.father_sample_id),)
 
-    roots = []
+    keys = []
     for cid in ids:
         cs = CaseSample.objects.filter(id=cid).first()
         depth = 0
@@ -96,8 +103,12 @@ def _father_identity(pair):
                 break
             cs = up
             depth += 1
-        roots.append(str(cs.id) if cs is not None else str(cid))
-    return tuple(sorted(roots))
+        if cs is None:
+            keys.append("id:" + str(cid))
+            continue
+        pt = strip_cycle_suffix(getattr(cs, "test_sample_id", "") or "").strip().upper()
+        keys.append(("pt:" + pt) if pt else ("id:" + str(cs.id)))
+    return tuple(sorted(set(keys)))
 
 
 def _multi_father(pair):
