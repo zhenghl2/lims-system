@@ -522,19 +522,29 @@ export default function NipptReports() {
   };
   /** 2026-11-03：文件名识别「额外报告」（性别报告）
    *  HK_report_sex_PT72353W.docx / HK_report_sex_fr_PT71905.pdf / ... Sexagem Fetal ...
-   *  命中 _sex_（含 _sex_fr_）或 Sexagem Fetal → sex；其余 → main */
+   *  命中 _sex_（含 _sex_fr_）或 Sexagem Fetal → sex；其余 → main
+   *  2026-12-21：巴西文件名从系统下载后下划线化（Laudo_-_VGBR…_-_Sexagem_Fetal.docx）
+   *  → Sexagem 与 Fetal 之间允许 _ */
   const parseKindFromName = (name: string): "main" | "sex" => {
     const n = String(name || "");
     if (/_sex([_\-\s.]|$)/i.test(n)) return "sex";
-    if (/sexagem\s*fetal/i.test(n)) return "sex";
+    if (/sexagem[\s_]*fetal/i.test(n)) return "sex";
     return "main";
   };
   /** 2026-11-03：泰国报告常以「外部编号」命名（MED18_Report.docx / WRM038_Report_LA4b05H.docx）。
-   *  归一化：去扩展名、去 Report/Laudo 等尾巴、去符号、转大写。 */
+   *  归一化：去扩展名、去 Report/Laudo 等尾巴、去符号、转大写。
+   *  2026-12-21：巴西「Laudo - <外部编号> - Sexagem Fetal.docx」把 Laudo 放在开头，
+   *  上面的规则会把整段删空（ext 为空 → 永远 no_pt，巴西额外报告无法批量上传）。
+   *  删空时退回：去开头 Laudo/Report… + 去尾部 Sexagem Fetal/sex，让外部编号能匹配。 */
   const normExtId = (v: any) => String(v || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
   const parseExternalFromName = (name: string) => {
-    let base = String(name || "").replace(/\.(pdf|docx)$/i, "");
-    base = base.replace(/[\s_\-]*(report|laudo|relat[oó]rio|resultado)\b[\s\S]*$/i, "");
+    const base0 = String(name || "").replace(/\.(pdf|docx)$/i, "");
+    // 关键词后面用 (?![A-Za-z0-9]) 而不是 \b：下划线也是 \w，"Report_LA…"/「Laudo_-_…」的 \b 不成立
+    let base = base0.replace(/[\s_\-]*(report|laudo|relat[oó]rio|resultado)(?![A-Za-z0-9])[\s\S]*$/i, "");
+    if (!normExtId(base)) {
+      base = base0.replace(/^\s*(laudo|report|relat[oó]rio|resultado)(?![A-Za-z0-9])[\s_\-]*/i, "");
+      base = base.replace(/[\s_\-]*(sexagem[\s_]*fetal|sex)(?![A-Za-z0-9])[\s\S]*$/i, "");
+    }
     return normExtId(base);
   };
   /** 一个配对可用的外部编号：样本级 external_id（母/父）与顶层 */
