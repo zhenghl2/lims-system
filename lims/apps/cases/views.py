@@ -4849,6 +4849,19 @@ class NipptPoolingViewSet(NipptBatchDeleteMixin, viewsets.ModelViewSet):
     def complete(self, request, pk=None):
         batch = self.get_object()
         if batch.status == "COMPLETED": return Response({"message":"Already"}, status=400)
+        # 2026-12-28：产量淘汰（<300ng）的样本 QC 默认留空，必须人工选 PASS/FAIL 才能完成批次。
+        # 否则空 QC 会被 advance_batch 当非 PASS 处理（或误判），前端也会拦但 API 必须同口径。
+        _pending = batch.samples.filter(is_qc=False).exclude(qc_status__in=["PASS", "FAIL"])
+        if _pending.exists():
+            _labels = []
+            for _sp in _pending[:8]:
+                _cid = (_sp.case_sample_ids or [None])[0]
+                _pt = (CaseSample.objects.filter(id=_cid).values_list("test_sample_id", flat=True).first()
+                       if _cid else None)
+                _labels.append(_pt or _sp.patient_name or str(_sp.id)[:8])
+            return Response({"detail": "还有 %d 个样本未选择 QC（产量淘汰的请手动选 PASS/FAIL 后再完成）：%s%s" % (
+                _pending.count(), "、".join(_labels), "…" if _pending.count() > 8 else "")},
+                status=400)
         batch.status = "COMPLETED"; batch.save(update_fields=["status","updated_at"])
         advance_batch(batch, "HYB_SEQ", request.user, failed_stage="POOLING")
         return Response({"message": f"Completed {batch.samples.count()} samples"})

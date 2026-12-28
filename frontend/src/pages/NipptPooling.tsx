@@ -19,6 +19,10 @@ const HK_ELUTION=35;         // 点「香港翻倍」后：投入量翻倍、洗
 /** 淘汰判定：仅当浓度有值(>0)时按产量判定（浓度未填不淘汰）*/
 const computeEliminated = (conc: number | null, elution: number) =>
   (typeof conc === "number" && conc > 0) ? (conc * elution) < YIELD_THRESHOLD : false;
+/** 2026-12-28：产量淘汰（eliminated）的行 QC 默认留空 → 要人工选 PASS/FAIL 才能完成批次；
+ *  非淘汰行默认 PASS。qcManual=true 表示操作员手动选过，重算产量时不覆盖。 */
+const qcAfterElim = (r:{qc?:string; qcManual?:boolean}, eliminated:boolean):string =>
+  r.qcManual ? (r.qc || "") : (eliminated ? "" : "PASS");
 const MAX_PER_GROUP=34;
 const AMOUNT_MAP:Record<string,number>={DBS:250,BLOODSTAIN:250,HAIR:300,NAIL:160,SWAB:120,TOOTHBRUSH:450,CIGARETTE:120,BEARD:230};
 const getDefaultAmount=(category:string,sampleType:string):number=>{
@@ -29,7 +33,7 @@ const getDefaultAmount=(category:string,sampleType:string):number=>{
 
 type PoolRow = { id:string; ptId:string; index:string; sampleType:string; category:string;
   concentration:number|null; elutionVolume:number; yield:number;
-  poolingAmount:number; poolingVolume:number; eliminated:boolean; qc:string; mixOverride?:number;
+  poolingAmount:number; poolingVolume:number; eliminated:boolean; qc:string; qcManual?:boolean; mixOverride?:number;
   /** 2026-11-06：浓度是否来自建库「浓度板」（Pooling 自己没填过时才带入） */
   concFromLib?: boolean };
 type PoolGroup = { name:string; rows:PoolRow[]; totalMass:number; totalVol:number; theoryConc:number; dataAmount:number;
@@ -345,11 +349,14 @@ const [reviewers, setReviewers] = useState<Record<string,string[]>>({});
         const sampleTp=s.experiment_sample_type||(s.category==="MALE_BLOOD"?"BLOOD":s.category==="FEMALE_BLOOD"?"BLOOD":"");const defaultPa=getDefaultAmount(s.category,sampleTp);const pa=sr.poolingAmount??defaultPa;
         const pv = (conc??0)>0?pa/conc:0;
         const sampleType2 = s.experiment_sample_type||(s.category==="FEMALE_BLOOD"||s.category==="MALE_BLOOD"?"BLOOD":"");
+        const _elim = computeEliminated(conc??null, elution);
+        const _hasSavedQc = sr.qc === "PASS" || sr.qc === "FAIL";
         return {
           id:s.id, ptId:s.test_sample_id||"?", index:savedIdx[s.id]||"", sampleType:sampleType2, category:s.category,
           concentration:conc, concFromLib: _fromLib != null, elutionVolume:elution, yield:Math.round(y*10)/10,
           poolingAmount:pa, poolingVolume:Math.round(pv*100)/100,
-          eliminated:computeEliminated(conc??null, elution), qc:sr.qc||"PASS",
+          // 2026-12-28：淘汰行 QC 默认留空（手选 PASS/FAIL）；已存过 QC 的沿用（视为已手选）
+          eliminated:_elim, qc:_hasSavedQc ? sr.qc : (_elim ? "" : "PASS"), qcManual:_hasSavedQc ? (sr.qcManual ?? true) : false,
           mixOverride: (typeof sr.mixOverride === "number" && sr.mixOverride >= 1) ? sr.mixOverride : undefined,
         };
       });
@@ -417,11 +424,13 @@ const [reviewers, setReviewers] = useState<Record<string,string[]>>({});
     setRows(prev=>{
       const next=[...prev];const r={...next[i]};
       (r as any)[field]=val;
+      if(field==="qc"){ r.qcManual = true; }      // 2026-12-28：手动选的 QC 不再被淘汰重算覆盖
       if(field==="concentration"||field==="elutionVolume"){
         const conc=field==="concentration"?val:r.concentration;
         const ev=field==="elutionVolume"?val:r.elutionVolume;
         r.yield=Math.round((conc??0)*ev*10)/10;
         r.eliminated=computeEliminated(conc??null, ev);
+        r.qc=qcAfterElim(r, r.eliminated);        // 淘汰 → QC 留空（未手选时）
       }
       if(field==="poolingAmount"||field==="concentration"){
         const pa=field==="poolingAmount"?val:r.poolingAmount;
@@ -534,7 +543,7 @@ const [reviewers, setReviewers] = useState<Record<string,string[]>>({});
       const pd = {
         quant_kit:quantKit,poolingBase,globalElutionVol,groupBases,groupElutions,manual_alloc:manualAlloc,customAmounts,hk_doubled:hkDoubled,
         dev_concentrator: concentrator,
-        rows:rows.map(r=>({id:r.id,concentration:r.concentration,elutionVolume:r.elutionVolume,yield:r.yield,poolingAmount:r.poolingAmount,poolingVolume:r.poolingVolume,eliminated:r.eliminated,qc:r.qc,mixOverride:r.mixOverride??null})),
+        rows:rows.map(r=>({id:r.id,concentration:r.concentration,elutionVolume:r.elutionVolume,yield:r.yield,poolingAmount:r.poolingAmount,poolingVolume:r.poolingVolume,eliminated:r.eliminated,qc:r.qc,qcManual:!!r.qcManual,mixOverride:r.mixOverride??null})),
         indexes:savedIndexes,
         pool_date:poolDate,pool_time:poolTime,
       };
@@ -551,8 +560,11 @@ const [reviewers, setReviewers] = useState<Record<string,string[]>>({});
     if (snap() !== baselineRef.current) { message.warning("有未保存的修改，请先点击「保存」"); return; }
     const noConc = rows.filter(r=>!r.eliminated && (r.concentration==null || r.concentration<=0));
     const noIdx = rows.filter(r=>!r.eliminated && !(savedIndexes[r.id]||"").trim());
-    if (noConc.length || noIdx.length) {
+    // 2026-12-28：淘汰行 QC 默认留空 → 必须人工选 PASS/FAIL，否则不能完成批次
+    const noQc = rows.filter(r=>r.qc!=="PASS" && r.qc!=="FAIL");
+    if (noConc.length || noIdx.length || noQc.length) {
       const parts:string[] = [];
+      if (noQc.length) parts.push(`${noQc.length} 个样本未选择 QC（产量淘汰的请手动选 PASS/FAIL，${noQc.slice(0,3).map(r=>r.ptId).join("、")}${noQc.length>3?"…":""}）`);
       if (noConc.length) parts.push(`${noConc.length} 个样本未填浓度（${noConc.slice(0,3).map(r=>r.ptId).join("、")}${noConc.length>3?"…":""}）`);
       if (noIdx.length) parts.push(`${noIdx.length} 个样本未选 Index（${noIdx.slice(0,3).map(r=>r.ptId).join("、")}${noIdx.length>3?"…":""}）`);
       message.warning("完成前请先补全：" + parts.join("；")); return;
@@ -703,10 +715,10 @@ const [reviewers, setReviewers] = useState<Record<string,string[]>>({});
                     <Text style={{color:"#666",fontSize:11}}>牙刷</Text><InputNumber size="small" min={1} style={{width:42,fontSize:11}} value={customAmounts["TOOTHBRUSH"]??450} onChange={v=>{const val=v??450;setCustomAmounts(p=>({...p,TOOTHBRUSH:val}));setRows(prev=>prev.map(r=>r.category==="MALE_OTHER"&&r.sampleType==="TOOTHBRUSH"?{...r,poolingAmount:val,poolingVolume:(r.concentration??0)>0?Math.round(val/(r.concentration??1)*100)/100:0}:r))}}/>
                     <Text style={{color:"#666",fontSize:11}}>烟头</Text><InputNumber size="small" min={1} style={{width:42,fontSize:11}} value={customAmounts["CIGARETTE"]??120} onChange={v=>{const val=v??120;setCustomAmounts(p=>({...p,CIGARETTE:val}));setRows(prev=>prev.map(r=>r.category==="MALE_OTHER"&&r.sampleType==="CIGARETTE"?{...r,poolingAmount:val,poolingVolume:(r.concentration??0)>0?Math.round(val/(r.concentration??1)*100)/100:0}:r))}}/>
                     <Text style={{color:"#666",fontSize:11}}>胡须</Text><InputNumber size="small" min={1} style={{width:42,fontSize:11}} value={customAmounts["BEARD"]??230} onChange={v=>{const val=v??230;setCustomAmounts(p=>({...p,BEARD:val}));setRows(prev=>prev.map(r=>r.category==="MALE_OTHER"&&r.sampleType==="BEARD"?{...r,poolingAmount:val,poolingVolume:(r.concentration??0)>0?Math.round(val/(r.concentration??1)*100)/100:0}:r))}}/>
-                    <Button size="small" style={{fontSize:11,padding:"0 4px"}} disabled={hkDoubled} onClick={()=>{if(hkDoubled)return;const keys:Record<string,number>={FEMALE_BLOOD:(customAmounts["FEMALE_BLOOD"]??200)*2,MALE_BLOOD:(customAmounts["MALE_BLOOD"]??120)*2,BLOODSTAIN:(customAmounts["BLOODSTAIN"]??250)*2,DBS:(customAmounts["BLOODSTAIN"]??250)*2,HAIR:(customAmounts["HAIR"]??300)*2,NAIL:(customAmounts["NAIL"]??160)*2,SWAB:(customAmounts["SWAB"]??120)*2,TOOTHBRUSH:(customAmounts["TOOTHBRUSH"]??450)*2,CIGARETTE:(customAmounts["CIGARETTE"]??120)*2,BEARD:(customAmounts["BEARD"]??230)*2};setCustomAmounts(p=>({...p,...keys}));setRows(prev=>prev.map(r=>{const k=r.category==="FEMALE_BLOOD"?"FEMALE_BLOOD":r.category==="MALE_BLOOD"?"MALE_BLOOD":r.sampleType;const val=keys[k as string];if(val===undefined)return r;return{...r,poolingAmount:val,poolingVolume:(r.concentration??0)>0?Math.round(val/(r.concentration??1)*100)/100:0,elutionVolume:HK_ELUTION,yield:Math.round((r.concentration??0)*HK_ELUTION*10)/10,eliminated:computeEliminated(r.concentration??null,HK_ELUTION)}}));setHkDoubled(true);setGlobalElutionVol(HK_ELUTION);setGroupElutions({});}}>香港翻倍</Button>
-                    <Button size="small" style={{fontSize:11,padding:"0 4px"}} onClick={()=>{setHkDoubled(false);setCustomAmounts({});setGlobalElutionVol(DEFAULT_ELUTION);setGroupElutions({});setRows(prev=>prev.map(r=>{const da=getDefaultAmount(r.category,r.sampleType);return{...r,poolingAmount:da,poolingVolume:(r.concentration??0)>0?Math.round(da/(r.concentration??1)*100)/100:0,elutionVolume:DEFAULT_ELUTION,yield:Math.round((r.concentration??0)*DEFAULT_ELUTION*10)/10,eliminated:computeEliminated(r.concentration??null,DEFAULT_ELUTION)}}))}}>重置</Button>
+                    <Button size="small" style={{fontSize:11,padding:"0 4px"}} disabled={hkDoubled} onClick={()=>{if(hkDoubled)return;const keys:Record<string,number>={FEMALE_BLOOD:(customAmounts["FEMALE_BLOOD"]??200)*2,MALE_BLOOD:(customAmounts["MALE_BLOOD"]??120)*2,BLOODSTAIN:(customAmounts["BLOODSTAIN"]??250)*2,DBS:(customAmounts["BLOODSTAIN"]??250)*2,HAIR:(customAmounts["HAIR"]??300)*2,NAIL:(customAmounts["NAIL"]??160)*2,SWAB:(customAmounts["SWAB"]??120)*2,TOOTHBRUSH:(customAmounts["TOOTHBRUSH"]??450)*2,CIGARETTE:(customAmounts["CIGARETTE"]??120)*2,BEARD:(customAmounts["BEARD"]??230)*2};setCustomAmounts(p=>({...p,...keys}));setRows(prev=>prev.map(r=>{const k=r.category==="FEMALE_BLOOD"?"FEMALE_BLOOD":r.category==="MALE_BLOOD"?"MALE_BLOOD":r.sampleType;const val=keys[k as string];if(val===undefined)return r;return{...r,poolingAmount:val,poolingVolume:(r.concentration??0)>0?Math.round(val/(r.concentration??1)*100)/100:0,elutionVolume:HK_ELUTION,yield:Math.round((r.concentration??0)*HK_ELUTION*10)/10,eliminated:computeEliminated(r.concentration??null,HK_ELUTION),qc:qcAfterElim(r,computeEliminated(r.concentration??null,HK_ELUTION))}}));setHkDoubled(true);setGlobalElutionVol(HK_ELUTION);setGroupElutions({});}}>香港翻倍</Button>
+                    <Button size="small" style={{fontSize:11,padding:"0 4px"}} onClick={()=>{setHkDoubled(false);setCustomAmounts({});setGlobalElutionVol(DEFAULT_ELUTION);setGroupElutions({});setRows(prev=>prev.map(r=>{const da=getDefaultAmount(r.category,r.sampleType);return{...r,poolingAmount:da,poolingVolume:(r.concentration??0)>0?Math.round(da/(r.concentration??1)*100)/100:0,elutionVolume:DEFAULT_ELUTION,yield:Math.round((r.concentration??0)*DEFAULT_ELUTION*10)/10,eliminated:computeEliminated(r.concentration??null,DEFAULT_ELUTION),qc:qcAfterElim(r,computeEliminated(r.concentration??null,DEFAULT_ELUTION))}}))}}>重置</Button>
                     <Text style={{fontSize:11,color:"#999",marginLeft:4}}>洗脱:</Text>
-                    <InputNumber size="small" min={1} step={1} style={{width:50}} value={groupElutions[gi]??globalElutionVol} onChange={v=>{if(v!==null){setGroupElutions(p=>({...p,[gi]:v}));setRows(prev=>prev.map(r=>{if(g.rows.find(gr=>gr.id===r.id)){r.elutionVolume=v;r.yield=Math.round((r.concentration??0)*v*10)/10;r.eliminated=computeEliminated(r.concentration??null, v);}return r}))}}}/>μL
+                    <InputNumber size="small" min={1} step={1} style={{width:50}} value={groupElutions[gi]??globalElutionVol} onChange={v=>{if(v!==null){setGroupElutions(p=>({...p,[gi]:v}));setRows(prev=>prev.map(r=>{if(g.rows.find(gr=>gr.id===r.id)){r.elutionVolume=v;r.yield=Math.round((r.concentration??0)*v*10)/10;r.eliminated=computeEliminated(r.concentration??null, v);r.qc=qcAfterElim(r,r.eliminated);}return r}))}}}/>μL
                   </Space>
                 </div>
                 <div style={{overflowX:"auto"}}>
@@ -765,7 +777,7 @@ const [reviewers, setReviewers] = useState<Record<string,string[]>>({});
                             <td style={{...td,fontWeight:r.yield>0?600:400,color:r.eliminated?"#faad14":"#333"}}>{r.yield>0?r.yield.toFixed(1):"-"}{r.eliminated&&<Tag color="gold" style={{marginLeft:4,fontSize:10}}>淘汰</Tag>}</td>
                             <td style={td}><InputNumber size="small" min={0} step={1} value={r.poolingAmount} data-pool-cell={vri+"_amt"} onKeyDown={(e:any)=>{if(e.key==="Enter"){e.preventDefault();focusNextPoolCell(vri,"amt");}}} onChange={v=>updateCell(ri,"poolingAmount",v)} style={{width:70}}/></td>
                             <td style={{...td,fontFamily:"monospace"}}>{r.poolingVolume>0?r.poolingVolume.toFixed(2):"-"}</td>
-                            <td style={td}><Select size="small" value={r.qc} onChange={v=>updateCell(ri,"qc",v)} style={{width:90}} options={[{value:"PASS",label:"PASS"},{value:"FAIL",label:"FAIL"}]}/>
+                            <td style={td}><Select size="small" value={r.qc||undefined} placeholder="请选择" status={!r.qc?"warning":undefined} onChange={v=>updateCell(ri,"qc",v)} style={{width:90}} options={[{value:"PASS",label:"PASS"},{value:"FAIL",label:"FAIL"}]}/>
                               {r.qc === "FAIL" && <div style={{fontSize:10,color:"#ff4d4f",lineHeight:1.2}}>未参与计算</div>}</td>
                           </tr>
                         );
