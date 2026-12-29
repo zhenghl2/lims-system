@@ -70,6 +70,10 @@ const SOURCE_OPTIONS = [
   { label: "CYJ西班牙", value: "CYJ西班牙" },
   { label: "CYJ加纳", value: "CYJ加纳" },
   { label: "CYJ马来西亚", value: "CYJ马来西亚" },
+  { label: "CYJ德语", value: "CYJ德语" },
+  { label: "CYJ法语", value: "CYJ法语" },
+  { label: "CYJ意大利语", value: "CYJ意大利语" },
+  { label: "英文", value: "英文" },
   { label: "YLH西班牙bygens", value: "YLH西班牙bygens" },
   { label: "YLH西班牙LABGENETICS", value: "YLH西班牙LABGENETICS" },
   { label: "YLH墨西哥经销商", value: "YLH墨西哥经销商" },
@@ -742,7 +746,7 @@ export default function NiptSamples() {
         <DatePicker placeholder={t("nipt.samples.acceptanceDate")} allowClear value={acceptanceDateFilter ? dayjs(acceptanceDateFilter) : null} onChange={d => { setAcceptanceDateFilter(d?.format("YYYY-MM-DD") || ""); setPage(1); }} style={{ width: 140 }} format="YYYY-MM-DD" />
         <Select placeholder={t("nipt.samples.sampleSource")} allowClear style={{ width: 150 }} value={sourceFilter || undefined}
           onChange={(v) => { setSourceFilter(v || ""); setPage(1); }}
-          options={["BCC", "巴西万基", "韩国", "CYJ印度", "CYJ澳洲", "CYJ秘鲁", "CYJ美国", "CYJ西班牙", "CYJ加纳", "CYJ马来西亚", "西班牙代理", "西班牙巴塞罗那经销商", "YLH西班牙bygens", "YLH西班牙LABGENETICS", "YLH墨西哥经销商", "YLH新加坡经销商"].map(v => ({ label: v, value: v }))} />
+          options={["BCC", "巴西万基", "韩国", "CYJ印度", "CYJ澳洲", "CYJ秘鲁", "CYJ美国", "CYJ西班牙", "CYJ加纳", "CYJ马来西亚", "CYJ德语", "CYJ法语", "CYJ意大利语", "英文", "西班牙代理", "西班牙巴塞罗那经销商", "YLH西班牙bygens", "YLH西班牙LABGENETICS", "YLH墨西哥经销商", "YLH新加坡经销商"].map(v => ({ label: v, value: v }))} />
         <Select placeholder={t("nipt.samples.status")} allowClear style={{ width: 170 }} value={statusFilter || undefined}
           onChange={(v) => { setStatusFilter(v || ""); setPage(1); }}
           options={STATUS_FILTER_OPTIONS} />
