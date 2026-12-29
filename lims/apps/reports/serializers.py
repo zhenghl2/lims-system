@@ -53,6 +53,22 @@ class ReportTemplateSerializer(serializers.ModelSerializer):
 class ReportListSerializer(ReportSampleFieldsMixin, serializers.ModelSerializer):
     sample_vg_id = serializers.CharField(source="sample.vg_id", read_only=True, default="")
     bio_data = serializers.SerializerMethodField()
+    # 2026-12-28：巴西额外报告（Sexagem Fetal）
+    sex_report_ready = serializers.SerializerMethodField()
+    sex_report_hint = serializers.SerializerMethodField()
+
+    def _sex_state(self, obj):
+        from .report_generator import sex_report_eligibility
+        try:
+            return sex_report_eligibility(obj)
+        except Exception:                       # noqa: BLE001
+            return False, "报告引擎不可用"
+
+    def get_sex_report_ready(self, obj):
+        return self._sex_state(obj)[0]
+
+    def get_sex_report_hint(self, obj):
+        return self._sex_state(obj)[1]
 
     def get_bio_data(self, obj):
         """2026-11-10：报告页结果列（T21/T18/T13/XO/XXX/XXY/XYY/FF/Z/QC）取这里。
@@ -80,6 +96,7 @@ class ReportListSerializer(ReportSampleFieldsMixin, serializers.ModelSerializer)
             "reviewed_by", "reviewed_by_name", "reviewed_at",
             "verified_by", "verified_by_name", "verified_at",
             "released_at", "created_at", "content", "pdf_file_path", "bio_data",
+            "sex_report_file", "sex_report_ready", "sex_report_hint",
         ]
 
 

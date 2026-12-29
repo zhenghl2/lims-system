@@ -122,6 +122,8 @@ export const reportsApi = {
     api.post(`/reports/${id}/sign/`, { password }),
   release: (id: string) => api.post(`/reports/${id}/release/`),
   generate: (id: string) => api.post<Report>(`/reports/${id}/generate/`),
+  // 2026-12-28：巴西额外报告（Sexagem Fetal）
+  generateSex: (id: string) => api.post(`/reports/${id}/sex_report/`),
   download: (id: string, params?: Record<string, string>) =>
     api.get(`/reports/${id}/download/`, { responseType: "blob", params }),
   // 2026-12-10：按生信批次组织（左栏聚合 / 批次复核验证 / 打包下载）

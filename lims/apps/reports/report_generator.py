@@ -105,6 +105,38 @@ def select_template(sample_source, test_option, is_twin, has_no_result, gender_r
         return _get_template_path(TEMPLATE_MAP["basic"])
 
 
+BV_BR_SOURCES = ("巴西", "巴西万基")
+
+
+def _bio_results(report):
+    """生信结果 dict：旧 Run 流程取 run.bioinformatics_data；NIPT 分步流程取 content["results"]。"""
+    if report.run_sample and report.run_sample.run:
+        run = report.run_sample.run
+        bio = run.bioinformatics_data or {}
+        got = bio.get(str(report.run_sample.id), {})
+        if got:
+            return got
+    return (report.content or {}).get("results") or {}
+
+
+def sex_report_eligibility(report):
+    """能否生成「额外报告（Sexagem Fetal）」→ (ok, reason)。
+
+    口径（2026-12-28 用户确认）：仅巴西（巴西 / 巴西万基）＋「额外信息」(Sample.gender_info)=Yes
+    ＋ 生信性别可判定（Male/Female）。原来判断的 sample.gender_report 字段根本不存在 → 永远不生成。
+    """
+    sample = report.sample
+    src = (sample.sample_source or "").strip()
+    if src not in BV_BR_SOURCES:
+        return False, "仅巴西样本（巴西 / 巴西万基）出额外报告"
+    if str(getattr(sample, "gender_info", "") or "").strip() != "Yes":
+        return False, "额外信息不是「是」"
+    sex = str(_bio_results(report).get("sex", "") or "").strip()
+    if sex not in ("Male", "Female"):
+        return False, "性别无法判定（%s）" % (sex or "空")
+    return True, ""
+
+
 def build_context(report):
     """Build the template context dict from Report + related models."""
     sample = report.sample
@@ -127,7 +159,8 @@ def build_context(report):
     ctx["FedEx_No."] = sample.fedex_no or ""
     ctx["IVF"] = "IVF" if sample.ivf_status else "否"
     ctx["Single/Twin"] = "Twin" if sample.multiple_gestation else "Single"
-    ctx["Gender_report"] = "YES" if getattr(sample, "gender_report", False) else ""
+    # 2026-12-28：原来读不存在的 sample.gender_report → 永远空；改读「额外信息」gender_info
+    ctx["Gender_report"] = "YES" if str(getattr(sample, "gender_info", "") or "").strip() == "Yes" else ""
 
     # ── Dates ──
     ctx["Collection_Date"] = sample.collection_date
@@ -386,10 +419,18 @@ def generate_report(report, request=None):
 
 
 def generate_gender_report(report, request=None):
-    """Generate a separate fetal sex report for Brazilian samples."""
-    if not getattr(report.sample, "gender_report", False):
-        return None
+    """生成巴西「额外报告」（Sexagem Fetal / 胎儿性别）→ (output_path|None, 原因)。
 
+    2026-12-28：原实现 2 个 bug —— ① 判断不存在的 sample.gender_report（永远 False）→ 直接 return；
+    ② 函数体里 `sample` 未定义（NameError，被 except 吞掉）。现在统一走 sex_report_eligibility()，
+    生成后把相对路径写回 report.sex_report_file（报告页可下载 / 重新生成）。
+    """
+    ok, why = sex_report_eligibility(report)
+    if not ok:
+        logger.info("gender report skipped: %s (%s)", report.report_number, why)
+        return None, why
+
+    sample = report.sample
     ctx = build_context(report)
     match = re.search(r"\d.*", ctx.get("Accessioning_ID", "") or "")
     ctx["tubo_ID"] = (match.group() + "-F") if match else ""
@@ -410,16 +451,20 @@ def generate_gender_report(report, request=None):
         output_path = os.path.join(output_dir, file_name)
         tpl.save(output_path)
 
+        old_rel = report.sex_report_file or ""
+        rel_path = "reports/%s" % file_name
+        report.sex_report_file = rel_path
+        report.save(update_fields=["sex_report_file", "updated_at"])
         logger.info(f"Gender report generated: {output_path}")
         try:
             from lims.apps.audit.utils import log_audit
             log_audit(request, "GENERATE", report,
-                      changes={"sex_report_file": {"old": "", "new": file_name}},
+                      changes={"sex_report_file": {"old": old_rel, "new": rel_path}},
                       entity_type="report", entity_repr=report.report_number,
                       site_id=getattr(report, "site_id", None))
         except Exception as _e:
             logger.warning("gender report audit failed: %s", _e)
-        return output_path
+        return output_path, ""
     except Exception as e:
         logger.error(f"Failed to generate gender report: {e}", exc_info=True)
-        return None
+        return None, "生成失败: %s" % e

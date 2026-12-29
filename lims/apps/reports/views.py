@@ -161,6 +161,20 @@ class ReportViewSet(viewsets.ModelViewSet):
         })
         return Response({"status": "SIGNED"})
 
+    @action(detail=True, methods=["post"], url_path="sex_report")
+    def sex_report(self, request, pk=None):
+        """生成 / 重新生成巴西额外报告（Sexagem Fetal 胎儿性别）→ 写 report.sex_report_file。
+
+        条件（与复核自动生成同一口径）：巴西（巴西/巴西万基）+ 额外信息=Yes + 性别可判定（Male/Female）。
+        """
+        report = self.get_object()
+        from .report_generator import generate_gender_report
+        path, why = generate_gender_report(report, request=request)
+        if not path:
+            return Response({"ok": False, "error": why or "生成失败"}, status=400)
+        return Response({"ok": True, "file": report.sex_report_file,
+                         "name": str(path).rsplit("/", 1)[-1]})
+
     @action(detail=True, methods=["post"])
     def generate(self, request, pk=None):
         """Generate / re-generate report content from linked sample & run."""
@@ -222,6 +236,18 @@ class ReportViewSet(viewsets.ModelViewSet):
         from django.conf import settings
         report = self.get_object()
         fmt = request.query_params.get("type", "docx").lower()
+        # 2026-12-28：额外报告（巴西 Sexagem Fetal，Word）—— ?type=sex
+        if fmt == "sex":
+            if not report.sex_report_file:
+                return Response({"error": "尚未生成额外报告"}, status=404)
+            sex_path = os.path.join(settings.MEDIA_ROOT, report.sex_report_file)
+            if not os.path.exists(sex_path):
+                return Response({"error": "额外报告文件不存在"}, status=404)
+            sfilename = os.path.basename(sex_path)
+            sex_resp = FileResponse(open(sex_path, "rb"),
+                                    content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+            sex_resp["Content-Disposition"] = f'attachment; filename="{sfilename}"'
+            return sex_resp
         if report.pdf_file_path:
             docx_path = os.path.join(settings.MEDIA_ROOT, report.pdf_file_path)
             if fmt == "pdf":
@@ -428,14 +454,21 @@ class ReportViewSet(viewsets.ModelViewSet):
                     "reviewed_at": {"old": "", "new": rep.reviewed_at.isoformat()},
                 })
                 docx_ok, docx_err = True, ""
+                sex_ok, sex_err = False, ""
                 try:
-                    from .report_generator import generate_report, generate_gender_report
+                    from .report_generator import (generate_report, generate_gender_report,
+                                                   sex_report_eligibility)
                     generate_report(rep, request=request)
-                    generate_gender_report(rep, request=request)
+                    # 2026-12-28：巴西额外报告（Sexagem Fetal）—— 仅 巴西 + 额外信息=是 + 性别可判定 才出
+                    _elig, _hint = sex_report_eligibility(rep)
+                    if _elig:
+                        _sp, _sw = generate_gender_report(rep, request=request)
+                        sex_ok, sex_err = bool(_sp), ("" if _sp else str(_sw or ""))
                 except Exception as e:      # DOCX 失败不回滚复核状态，但必须报出来
                     docx_ok, docx_err = False, str(e)[:200]
                 reviewed.append({"id": str(rep.id), "report_number": rep.report_number,
-                                 "docx": docx_ok, "docx_error": docx_err})
+                                 "docx": docx_ok, "docx_error": docx_err,
+                                 "sex_report": sex_ok, "sex_report_error": sex_err})
             except Exception as e:
                 failed.append({"report_number": rep.report_number, "error": str(e)[:200]})
         return Response({"reviewed": len(reviewed), "items": reviewed,

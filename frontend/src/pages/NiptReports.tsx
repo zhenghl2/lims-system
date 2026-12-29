@@ -161,6 +161,8 @@ export default function NiptReports() {
   const [batchVerifier, setBatchVerifier] = useState("");
   const [batchPassword, setBatchPassword] = useState("");
   const [batchBusy, setBatchBusy] = useState(false);
+  // 2026-12-28：巴西额外报告（Sexagem Fetal）按行 loading
+  const [sexBusy, setSexBusy] = useState<Record<string, boolean>>({});
 
   const fetchReports = async (batchNumber?: string) => {
     const bn = batchNumber ?? selectedBatchNumber;
@@ -243,6 +245,25 @@ export default function NiptReports() {
       window.URL.revokeObjectURL(url);
       document.body.removeChild(a);
     }).catch(() => message.error("Download failed"));
+  };
+
+  // 2026-12-28：生成 / 重新生成巴西额外报告（Sexagem Fetal）
+  const handleGenSex = async (r: any) => {
+    setSexBusy(p => ({ ...p, [r.id]: true }));
+    try {
+      const res: any = await reportsApi.generateSex(r.id);
+      const d = res?.data || {};
+      if (d.ok) {
+        message.success("额外报告已生成");
+        setReports(prev => prev.map(x => x.id === r.id ? { ...x, sex_report_file: d.file || x.sex_report_file } : x));
+      } else {
+        message.warning("未生成：" + (d.error || "未知原因"));
+      }
+    } catch (e: any) {
+      message.error("生成额外报告失败：" + (e?.response?.data?.error || e?.message || ""));
+    } finally {
+      setSexBusy(p => { const n = { ...p }; delete n[r.id]; return n; });
+    }
   };
 
   const handleReview = async () => {
@@ -478,7 +499,7 @@ export default function NiptReports() {
           <div>{kind === "review" ? "复核人" : "验证人"}：<b>{who}</b></div>
           <div style={{ color: "#8c8c8c" }}>
             {kind === "review"
-              ? "复核后自动逐份生成 DOCX 报告，然后打包下载。"
+              ? "复核后自动逐份生成 DOCX 报告，然后打包下载；巴西且「额外信息=是」的样本同时生成额外报告（Sexagem Fetal）。"
               : "验证后报告发布（RELEASED），对应样本状态变为「已报告」。"}
           </div>
         </div>
@@ -496,16 +517,23 @@ export default function NiptReports() {
           const fail = d.failed || [];
           const skip = d.skipped || [];
           const docxBad = (d.items || []).filter((x: any) => x.docx === false);
+          const sexN = (d.items || []).filter((x: any) => x.sex_report).length;
+          const sexBad = (d.items || []).filter((x: any) => x.sex_report_error);
           if (fail.length) {
             message.error(`${kind === "review" ? "复核" : "验证"}成功 ${okN} 份，失败 ${fail.length} 份：` +
               fail.slice(0, 2).map((x: any) => `${x.report_number}(${x.error})`).join("；"), 10);
           } else {
             message.success(`${kind === "review" ? "复核" : "验证"}完成 ${okN} 份` +
-              (skip.length ? `，跳过 ${skip.length} 份（状态不符）` : ""));
+              (skip.length ? `，跳过 ${skip.length} 份（状态不符）` : "") +
+              (sexN ? `，额外报告 ${sexN} 份` : ""));
           }
           if (docxBad.length) {
             message.warning(`${docxBad.length} 份 DOCX 生成失败：` +
               docxBad.slice(0, 2).map((x: any) => `${x.report_number}(${x.docx_error})`).join("；"), 10);
+          }
+          if (sexBad.length) {
+            message.warning(`${sexBad.length} 份额外报告生成失败：` +
+              sexBad.slice(0, 2).map((x: any) => `${x.report_number}(${x.sex_report_error})`).join("；"), 10);
           }
           setBatchPassword("");
           await loadBatches(selectedBatchNumber);
@@ -668,6 +696,40 @@ export default function NiptReports() {
           );
         }
         return null;
+      },
+    },
+    {
+      // 2026-12-28：巴西额外报告（Sexagem Fetal / 胎儿性别）
+      title: "额外报告", key: "sex_report", width: 108, align: "center" as const,
+      render: (_: any, r: any) => {
+        const isBr = ["巴西", "巴西万基"].includes(String(r.sample_source || "").trim());
+        if (!isBr && !r.sex_report_file && !r.sex_report_ready) return <Text type="secondary">—</Text>;
+        if (r.sex_report_file) {
+          return (
+            <Space size={2}>
+              <Tooltip title="下载额外报告（Sexagem Fetal）">
+                <Button size="small" type="link" icon={<FileWordOutlined />} onClick={() => handleDownload(r.id, "sex")} />
+              </Tooltip>
+              {r.sex_report_ready ? (
+                <Tooltip title="重新生成额外报告">
+                  <Button size="small" type="link" icon={<ReloadOutlined />} loading={!!sexBusy[r.id]} onClick={() => handleGenSex(r)} />
+                </Tooltip>
+              ) : null}
+            </Space>
+          );
+        }
+        if (r.sex_report_ready) {
+          return (
+            <Tooltip title="巴西 + 额外信息=是 → 生成 Sexagem Fetal 额外报告">
+              <Button size="small" type="primary" ghost loading={!!sexBusy[r.id]} onClick={() => handleGenSex(r)}>生成</Button>
+            </Tooltip>
+          );
+        }
+        return (
+          <Tooltip title={r.sex_report_hint || "不满足生成条件"}>
+            <span><Button size="small" disabled>生成</Button></span>
+          </Tooltip>
+        );
       },
     },
     {

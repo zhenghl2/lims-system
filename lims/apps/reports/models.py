@@ -35,6 +35,8 @@ class Report(models.Model):
     template = models.ForeignKey(ReportTemplate, on_delete=models.PROTECT)
     content = models.JSONField(default=dict)  # Report data fields
     pdf_file_path = models.CharField(max_length=500, blank=True)
+    # 2026-12-28：额外报告（巴西 Sexagem Fetal / 胎儿性别）相对 MEDIA_ROOT 的路径，如 reports/xxx_SexagemFetal.docx
+    sex_report_file = models.CharField(max_length=500, blank=True, default="")
     status = models.CharField(max_length=20, default="DRAFT", choices=[
         ("DRAFT","Draft"),("REVIEWED","Reviewed"),("VERIFIED","Verified"),
         ("SIGNED","Signed"),("RELEASED","Released"),("AMENDED","Amended"),
